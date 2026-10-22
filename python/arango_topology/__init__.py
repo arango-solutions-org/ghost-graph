@@ -1,0 +1,24 @@
+"""Keys and edges of an ontology's relationships, walked in memory.
+
+The topology tier of the Contextual Data Fabric (CDF ADR-0011, M13). It holds
+no property values: a walk returns canonical keys, and the caller fetches the
+values its answer shows from the sources that own them.
+
+Build classes first, then subclass links, then relationships::
+
+    b = TopologyBuilder(manifest_hash, as_of)
+    b.add_class(ACCOUNT, "account", ["a1", "a2"])
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [("a1", "a2")])
+    t = b.build()
+    t.expand(ACCOUNT, ["a1"], [(PARENT, "out", None)], limit=1000)
+    t.reachable(ACCOUNT, ["a1"], PARENT, min_hops=1, limit=1000)
+"""
+
+from arango_topology._core import (
+    Topology,
+    TopologyBuilder,
+    TopologyError,
+    TopologyLimitExceeded,
+)
+
+__all__ = ["Topology", "TopologyBuilder", "TopologyError", "TopologyLimitExceeded"]

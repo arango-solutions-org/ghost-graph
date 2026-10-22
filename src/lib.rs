@@ -1,0 +1,27 @@
+//! Keys and edges of an ontology's relationships, held in compressed sparse
+//! rows and walked in memory — the topology tier of the Contextual Data Fabric
+//! (CDF ADR-0011, M13).
+//!
+//! It holds no property values: a walk returns canonical keys, and the caller
+//! fetches whatever values its answer shows from the sources that own them.
+//! Every class and relationship is registered by its ontology IRI, and a built
+//! [`Topology`] carries the manifest hash it was built against.
+//!
+//! The CSR core is `graph_builder` (neo4j-labs/graph), pinned exactly; this
+//! crate owns the API above it, so the core can be replaced without touching a
+//! caller (ADR-0011 D3).
+
+mod builder;
+mod error;
+mod keyspace;
+mod topology;
+
+#[cfg(feature = "python")]
+mod python;
+
+pub use builder::TopologyBuilder;
+pub use error::{Result, TopologyError};
+pub use topology::{Direction, RelationshipStats, Step, Topology};
+
+#[cfg(test)]
+mod tests;

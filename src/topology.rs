@@ -1,0 +1,377 @@
+//! A built topology and the two walks it answers (ADR-0011 D2, D7).
+//!
+//! The two walks carry SPARQL's two semantics, so an answer from here can equal
+//! the answer the fabric's `virtual` mode gives:
+//!
+//! - [`Topology::expand`] is a chain of fixed hops — `?a :p ?b . ?b :q ?c` —
+//!   with bag semantics: one row per path, every hop's key in the row.
+//! - [`Topology::reachable`] is a property path `:p+` or `:p*`, with set
+//!   semantics: each (start, end) pair once, however many paths join them.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use graph_builder::prelude::*;
+use roaring::RoaringBitmap;
+
+use crate::error::{Result, TopologyError};
+use crate::keyspace::KeySpace;
+
+/// The members of one ontology class, as ids in its key space. A superclass's
+/// members include its subclasses' (computed at build).
+#[derive(Debug)]
+pub(crate) struct Class {
+    pub(crate) key_space: String,
+    pub(crate) members: RoaringBitmap,
+}
+
+/// What a build kept and dropped for one relationship.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelationshipStats {
+    /// Distinct (subject, object) pairs held.
+    pub edges: u64,
+    /// Pairs dropped because an end is not a member of the relationship's
+    /// domain or range class — a foreign key that points at nothing.
+    pub dangling_dropped: u64,
+    /// Repeated pairs dropped: a triple is in an RDF graph once.
+    pub duplicates_dropped: u64,
+    /// Approximate bytes of the CSR, both directions.
+    pub approx_bytes: u64,
+}
+
+pub(crate) struct Relationship {
+    pub(crate) domain: String,
+    pub(crate) range: String,
+    /// `None` when no edge survived the build.
+    pub(crate) graph: Option<DirectedCsrGraph<u32>>,
+    pub(crate) stats: RelationshipStats,
+}
+
+/// Which way a hop follows a relationship: `Out` from its domain to its range,
+/// `In` (SPARQL's `^:p`) from its range back to its domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Out,
+    In,
+}
+
+impl Direction {
+    pub fn parse(text: &str) -> Result<Self> {
+        match text {
+            "out" => Ok(Self::Out),
+            "in" => Ok(Self::In),
+            other => Err(TopologyError::InvalidArgument(format!(
+                "direction must be \"out\" or \"in\", not {other:?}"
+            ))),
+        }
+    }
+}
+
+/// One hop of [`Topology::expand`]. `target_class` narrows where the hop may
+/// land (a subclass of the relationship's end class); `None` means the end
+/// class itself.
+#[derive(Clone, Debug)]
+pub struct Step {
+    pub relationship: String,
+    pub direction: Direction,
+    pub target_class: Option<String>,
+}
+
+// `DirectedCsrGraph` has no `Debug`; show what was built instead.
+impl std::fmt::Debug for Relationship {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Relationship")
+            .field("domain", &self.domain)
+            .field("range", &self.range)
+            .field("stats", &self.stats)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Relationship {
+    fn start_class(&self, direction: Direction) -> &str {
+        match direction {
+            Direction::Out => &self.domain,
+            Direction::In => &self.range,
+        }
+    }
+
+    fn end_class(&self, direction: Direction) -> &str {
+        match direction {
+            Direction::Out => &self.range,
+            Direction::In => &self.domain,
+        }
+    }
+
+    /// The ids one hop away. A relationship between two key spaces shares one
+    /// CSR whose node count covers the larger of the two, so an id past it
+    /// simply has no edges.
+    fn neighbors(&self, id: u32, direction: Direction) -> &[u32] {
+        let Some(graph) = &self.graph else {
+            return &[];
+        };
+        if id >= graph.node_count() {
+            return &[];
+        }
+        match direction {
+            Direction::Out => graph.out_neighbors(id).as_slice(),
+            Direction::In => graph.in_neighbors(id).as_slice(),
+        }
+    }
+}
+
+/// Keys and edges for an ontology's relationships, tied to the manifest they
+/// were built from (ADR-0011 D1).
+#[derive(Debug)]
+pub struct Topology {
+    pub(crate) manifest_hash: String,
+    pub(crate) as_of: String,
+    pub(crate) key_spaces: HashMap<String, KeySpace>,
+    pub(crate) classes: HashMap<String, Class>,
+    pub(crate) relationships: HashMap<String, Relationship>,
+}
+
+impl Topology {
+    /// The manifest `contentHash` this snapshot was built against. A caller
+    /// whose current manifest differs must not walk it.
+    pub fn manifest_hash(&self) -> &str {
+        &self.manifest_hash
+    }
+
+    /// When the keys were read, as the builder was told.
+    pub fn as_of(&self) -> &str {
+        &self.as_of
+    }
+
+    /// How many members a class has, its subclasses' included.
+    pub fn class_size(&self, class_iri: &str) -> Result<u64> {
+        Ok(self.class(class_iri)?.members.len())
+    }
+
+    pub fn relationship_stats(&self, relationship_iri: &str) -> Result<&RelationshipStats> {
+        Ok(&self.relationship(relationship_iri)?.stats)
+    }
+
+    /// How many distinct keys a key space holds: every member of every class
+    /// in it, each once.
+    pub fn key_space_size(&self, key_space: &str) -> Result<usize> {
+        self.key_spaces
+            .get(key_space)
+            .map(KeySpace::len)
+            .ok_or_else(|| TopologyError::InvalidArgument(format!("no key space {key_space:?}")))
+    }
+
+    /// Every relationship IRI held, sorted.
+    pub fn relationships(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.relationships.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Approximate bytes held: every CSR plus every key dictionary.
+    pub fn approx_bytes(&self) -> u64 {
+        let graphs: u64 = self
+            .relationships
+            .values()
+            .map(|r| r.stats.approx_bytes)
+            .sum();
+        let dictionaries: usize = self.key_spaces.values().map(KeySpace::approx_bytes).sum();
+        graphs + dictionaries as u64
+    }
+
+    fn class(&self, iri: &str) -> Result<&Class> {
+        self.classes
+            .get(iri)
+            .ok_or_else(|| TopologyError::UnknownClass(iri.to_owned()))
+    }
+
+    fn relationship(&self, iri: &str) -> Result<&Relationship> {
+        self.relationships
+            .get(iri)
+            .ok_or_else(|| TopologyError::UnknownRelationship(iri.to_owned()))
+    }
+
+    fn space(&self, name: &str) -> &KeySpace {
+        // Every class names a key space the builder created with it.
+        &self.key_spaces[name]
+    }
+
+    /// The ids of `keys` that are members of `class_iri`, in the order given,
+    /// each once. A key that is not a member matches nothing, as in SPARQL.
+    fn resolve_start(&self, class_iri: &str, keys: &[String]) -> Result<(&Class, Vec<u32>)> {
+        let class = self.class(class_iri)?;
+        let space = self.space(&class.key_space);
+        let mut seen = HashSet::new();
+        let ids = keys
+            .iter()
+            .filter_map(|key| space.id(key))
+            .filter(|&id| class.members.contains(id) && seen.insert(id))
+            .collect();
+        Ok((class, ids))
+    }
+
+    /// A chain of fixed hops from `start_keys` of `start_class`. Returns one row
+    /// per path: the start key, then the key reached at each hop. More than
+    /// `limit` rows at any hop is refused, never truncated.
+    pub fn expand(
+        &self,
+        start_class: &str,
+        start_keys: &[String],
+        steps: &[Step],
+        limit: usize,
+    ) -> Result<Vec<Vec<String>>> {
+        let (class, starts) = self.resolve_start(start_class, start_keys)?;
+        if starts.len() > limit {
+            return Err(TopologyError::LimitExceeded { limit });
+        }
+        let mut spaces: Vec<&str> = vec![&class.key_space];
+        let mut rows: Vec<Vec<u32>> = starts.into_iter().map(|id| vec![id]).collect();
+
+        for (index, step) in steps.iter().enumerate() {
+            let relationship = self.relationship(&step.relationship)?;
+            let at = spaces[spaces.len() - 1];
+            let start_space = &self
+                .class(relationship.start_class(step.direction))?
+                .key_space;
+            if start_space != at {
+                return Err(TopologyError::StepKeySpace {
+                    step: index,
+                    relationship: step.relationship.clone(),
+                    expected: start_space.clone(),
+                    actual: at.to_owned(),
+                });
+            }
+            let end = self.landing_class(relationship, step)?;
+
+            let mut next = Vec::new();
+            for row in &rows {
+                let last = row[row.len() - 1];
+                for &neighbor in relationship.neighbors(last, step.direction) {
+                    if end.members.contains(neighbor) {
+                        if next.len() == limit {
+                            return Err(TopologyError::LimitExceeded { limit });
+                        }
+                        let mut extended = Vec::with_capacity(row.len() + 1);
+                        extended.extend_from_slice(row);
+                        extended.push(neighbor);
+                        next.push(extended);
+                    }
+                }
+            }
+            rows = next;
+            spaces.push(&end.key_space);
+        }
+
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .zip(&spaces)
+                    .map(|(id, space)| self.space(space).key(id).to_owned())
+                    .collect()
+            })
+            .collect())
+    }
+
+    /// The class a hop lands in: the step's target class, which must share the
+    /// relationship's end key space, or the end class itself.
+    fn landing_class(&self, relationship: &Relationship, step: &Step) -> Result<&Class> {
+        let end_iri = relationship.end_class(step.direction);
+        let end = self.class(end_iri)?;
+        let Some(target_iri) = step.target_class.as_deref() else {
+            return Ok(end);
+        };
+        let target = self.class(target_iri)?;
+        if target.key_space != end.key_space {
+            return Err(TopologyError::InvalidArgument(format!(
+                "{target_iri} (key space {}) cannot narrow a hop that lands in \
+                 {end_iri} (key space {})",
+                target.key_space, end.key_space
+            )));
+        }
+        Ok(target)
+    }
+
+    /// The property path `relationship+` (`min_hops` 1) or `relationship*`
+    /// (`min_hops` 0) from each of `start_keys`. Returns each (start, end) pair
+    /// once, nearest first per start. More than `limit` pairs is refused.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reachable(
+        &self,
+        start_class: &str,
+        start_keys: &[String],
+        relationship_iri: &str,
+        direction: Direction,
+        min_hops: u8,
+        target_class: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, String)>> {
+        if min_hops > 1 {
+            return Err(TopologyError::InvalidArgument(
+                "min_hops is 0 (for `*`) or 1 (for `+`)".into(),
+            ));
+        }
+        let relationship = self.relationship(relationship_iri)?;
+        let domain_space = &self.class(&relationship.domain)?.key_space;
+        let range_space = &self.class(&relationship.range)?.key_space;
+        if domain_space != range_space {
+            return Err(TopologyError::NotTransitive {
+                relationship: relationship_iri.to_owned(),
+                domain_space: domain_space.clone(),
+                range_space: range_space.clone(),
+            });
+        }
+        let (class, starts) = self.resolve_start(start_class, start_keys)?;
+        if &class.key_space != domain_space {
+            return Err(TopologyError::StepKeySpace {
+                step: 0,
+                relationship: relationship_iri.to_owned(),
+                expected: domain_space.clone(),
+                actual: class.key_space.clone(),
+            });
+        }
+        let target = match target_class {
+            Some(iri) => {
+                let target = self.class(iri)?;
+                if &target.key_space != domain_space {
+                    return Err(TopologyError::InvalidArgument(format!(
+                        "{iri} is not in key space {domain_space}"
+                    )));
+                }
+                Some(target)
+            }
+            None => None,
+        };
+        let space = self.space(domain_space);
+        let lands = |id: u32| target.is_none_or(|t| t.members.contains(id));
+
+        let mut pairs = Vec::new();
+        let mut emit = |start: u32, end: u32| -> Result<()> {
+            if !lands(end) {
+                return Ok(());
+            }
+            if pairs.len() == limit {
+                return Err(TopologyError::LimitExceeded { limit });
+            }
+            pairs.push((space.key(start).to_owned(), space.key(end).to_owned()));
+            Ok(())
+        };
+
+        for start in starts {
+            let mut visited = RoaringBitmap::new();
+            if min_hops == 0 {
+                visited.insert(start);
+                emit(start, start)?;
+            }
+            let mut queue = VecDeque::from([start]);
+            while let Some(node) = queue.pop_front() {
+                for &neighbor in relationship.neighbors(node, direction) {
+                    if visited.insert(neighbor) {
+                        emit(start, neighbor)?;
+                        queue.push_back(neighbor);
+                    }
+                }
+            }
+        }
+        Ok(pairs)
+    }
+}

@@ -1,0 +1,49 @@
+# arango-topology
+
+Keys and edges of an ontology's relationships, held in compressed sparse rows
+and walked in memory. This is the **topology tier** of the Contextual Data
+Fabric (CDF ADR-0011, module M13).
+
+It holds **no property values**. A walk returns canonical keys, and the caller
+fetches whatever values its answer shows from the sources that own them.
+
+- **Named in the ontology.** Every class and relationship is registered by IRI,
+  and a built `Topology` carries the manifest `contentHash` it was built against.
+- **One id per entity.** Classes that share a canonical key share a key space.
+  Class membership is a bitmap, and a superclass includes its subclasses'
+  members.
+- **SPARQL's two semantics.** `expand` (fixed hops) returns one row per path;
+  `reachable` (`+` / `*`) returns each (start, end) pair once.
+- **Refuses, never truncates.** A walk over its limit raises
+  `TopologyLimitExceeded`. A foreign key that points at nothing is dropped and
+  counted in `relationship_stats`.
+
+The CSR core is [`graph_builder`](https://github.com/neo4j-labs/graph), pinned
+exactly; this crate owns the API above it.
+
+## Use
+
+```python
+from arango_topology import TopologyBuilder
+
+b = TopologyBuilder(manifest_hash, as_of)
+b.add_class("urn:c#Account", "account", ["a1", "a2"])
+b.add_class("urn:c#Contact", "contact", ["c1"])
+b.add_relationship("urn:c#contactsToAccounts", "urn:c#Contact", "urn:c#Account", [("c1", "a1")])
+t = b.build()
+t.expand("urn:c#Contact", ["c1"], [("urn:c#contactsToAccounts", "out", None)], limit=1000)
+```
+
+## Develop
+
+```sh
+cargo test && cargo clippy --all-targets --features python
+uv venv .venv && uv pip install --python .venv/bin/python maturin pytest
+VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release
+VIRTUAL_ENV=$PWD/.venv .venv/bin/python -m pytest tests
+VIRTUAL_ENV=$PWD/.venv .venv/bin/python scripts/smoke_scale.py
+```
+
+Set `VIRTUAL_ENV` explicitly: `maturin develop` installs into whatever virtual
+environment is active, which in a shell opened for another project is that
+project's.

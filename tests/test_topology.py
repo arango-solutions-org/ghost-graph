@@ -1,0 +1,136 @@
+"""The Python surface of arango_topology, end to end through the extension.
+
+The Rust unit tests (src/tests.rs) cover walk semantics in depth; these check
+that the bindings carry them faithfully: arguments, return shapes, refusals.
+"""
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from arango_topology import Topology, TopologyBuilder, TopologyError, TopologyLimitExceeded
+
+ACCOUNT = "urn:c#Account"
+PREMIUM = "urn:c#PremiumAccount"
+CONTACT = "urn:c#Contact"
+CONTACTS = "urn:c#contactsToAccounts"
+PARENT = "urn:c#parentAccount"
+
+
+@pytest.fixture
+def crm() -> Topology:
+    b = TopologyBuilder("sha256:test", "2026-10-22T00:00:00Z")
+    b.add_class(ACCOUNT, "account", ["a1", "a2"])
+    b.add_class(PREMIUM, "account", ["a3"])
+    b.add_subclass(PREMIUM, ACCOUNT)
+    b.add_class(CONTACT, "contact", ["c1", "c2", "c3"])
+    b.add_relationship(
+        CONTACTS, CONTACT, ACCOUNT,
+        [("c1", "a1"), ("c1", "a1"), ("c2", "a1"), ("c3", "a3"), ("c3", "a9")],
+    )
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [("a1", "a2"), ("a2", "a3"), ("a3", "a1")])
+    return b.build()
+
+
+def test_snapshot_metadata(crm):
+    assert crm.manifest_hash == "sha256:test"
+    assert crm.as_of == "2026-10-22T00:00:00Z"
+    assert crm.relationships() == [CONTACTS, PARENT]
+    assert crm.approx_bytes > 0
+    assert "sha256:test" in repr(crm)
+
+
+def test_class_and_key_space_sizes(crm):
+    assert crm.class_size(ACCOUNT) == 3
+    assert crm.key_space_size("account") == 3
+
+
+def test_expand_returns_one_row_per_path(crm):
+    got = crm.expand(
+        CONTACT, ["c1", "c2", "c3"], [(CONTACTS, "out", None), (PARENT, "out", None)], 100
+    )
+    assert got == [["c1", "a1", "a2"], ["c2", "a1", "a2"], ["c3", "a3", "a1"]]
+
+
+def test_expand_inverse_and_target_class(crm):
+    assert crm.expand(ACCOUNT, ["a1"], [(CONTACTS, "in", None)], 100) == [["a1", "c1"], ["a1", "c2"]]
+    assert crm.expand(CONTACT, ["c1", "c3"], [(CONTACTS, "out", PREMIUM)], 100) == [["c3", "a3"]]
+
+
+def test_reachable_plus_and_star(crm):
+    assert crm.reachable(ACCOUNT, ["a1"], PARENT, limit=100) == [
+        ("a1", "a2"), ("a1", "a3"), ("a1", "a1"),
+    ]
+    assert crm.reachable(ACCOUNT, ["a1"], PARENT, min_hops=0, limit=100)[0] == ("a1", "a1")
+    assert crm.reachable(
+        ACCOUNT, ["a1"], PARENT, direction="in", target_class=PREMIUM, limit=100
+    ) == [("a1", "a3")]
+
+
+def test_stats_count_dangling_and_duplicates(crm):
+    stats = crm.relationship_stats(CONTACTS)
+    assert stats["edges"] == 3
+    assert stats["dangling_dropped"] == 1
+    assert stats["duplicates_dropped"] == 1
+
+
+def test_over_the_limit_raises_the_limit_subclass(crm):
+    with pytest.raises(TopologyLimitExceeded, match="refused, not truncated"):
+        crm.expand(CONTACT, ["c1", "c2", "c3"], [(CONTACTS, "out", None)], 2)
+    assert issubclass(TopologyLimitExceeded, TopologyError)
+    assert issubclass(TopologyError, ValueError)
+
+
+@pytest.mark.parametrize(
+    "call, message",
+    [
+        (lambda t: t.class_size("urn:c#Nope"), "is not registered"),
+        (lambda t: t.expand(CONTACT, ["c1"], [(CONTACTS, "sideways", None)], 10), "direction"),
+        (lambda t: t.expand(ACCOUNT, ["a1"], [(CONTACTS, "out", None)], 10), "key space"),
+        (lambda t: t.reachable(CONTACT, ["c1"], CONTACTS, limit=10), "transitive"),
+        (lambda t: t.reachable(ACCOUNT, ["a1"], PARENT, min_hops=2, limit=10), "min_hops"),
+    ],
+)
+def test_refusals_raise_topology_error(crm, call, message):
+    with pytest.raises(TopologyError, match=message):
+        call(crm)
+
+
+def test_a_builder_builds_once():
+    b = TopologyBuilder("h", "t")
+    b.add_class(ACCOUNT, "account", ["a1"])
+    b.build()
+    with pytest.raises(TopologyError, match="already been built"):
+        b.build()
+    with pytest.raises(TopologyError, match="already been built"):
+        b.add_class(PREMIUM, "account", ["a2"])
+
+
+def test_builder_refuses_bad_input():
+    with pytest.raises(TopologyError, match="must not be empty"):
+        TopologyBuilder("", "t")
+    b = TopologyBuilder("h", "t")
+    with pytest.raises(TopologyError, match="is not registered"):
+        b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [])
+    with pytest.raises(TypeError):
+        b.add_class(ACCOUNT, "account", "a1")  # a str is not a list of keys
+
+
+def test_walks_run_concurrently_from_threads(crm):
+    results: list[list[list[str]]] = []
+    lock = threading.Lock()
+
+    def walk() -> None:
+        got = crm.expand(CONTACT, ["c1", "c2", "c3"], [(CONTACTS, "out", None)], 100)
+        with lock:
+            results.append(got)
+
+    threads = [threading.Thread(target=walk) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(results) == 8
+    assert all(r == results[0] for r in results)

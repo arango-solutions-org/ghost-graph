@@ -1,0 +1,414 @@
+//! Behaviour of a small CRM-shaped topology:
+//!
+//! - `Account` (key space `account`): direct members a1, a2; its subclass
+//!   `PremiumAccount` holds a3, so `Account` has a1, a2, a3.
+//! - `Contact` (key space `contact`): c1, c2, c3.
+//! - `contactsToAccounts` Contact → Account: c1→a1 (twice), c2→a1, c3→a3,
+//!   c3→a9 (no such account).
+//! - `parentAccount` Account → Account: a1→a2→a3→a1, a cycle.
+//!
+//! c1 and a1 are both id 0 in their own key spaces, so c1→a1 is the pair
+//! (0, 0) — the edge a self-loop-removing CSR layout would silently drop.
+
+use super::*;
+
+const ACCOUNT: &str = "urn:c#Account";
+const PREMIUM: &str = "urn:c#PremiumAccount";
+const CONTACT: &str = "urn:c#Contact";
+const CONTACTS: &str = "urn:c#contactsToAccounts";
+const PARENT: &str = "urn:c#parentAccount";
+
+fn crm() -> Topology {
+    let mut b = TopologyBuilder::new("sha256:test", "2026-10-22T00:00:00Z").unwrap();
+    b.add_class(ACCOUNT, "account", ["a1", "a2"]).unwrap();
+    b.add_class(PREMIUM, "account", ["a3"]).unwrap();
+    b.add_subclass(PREMIUM, ACCOUNT).unwrap();
+    b.add_class(CONTACT, "contact", ["c1", "c2", "c3"]).unwrap();
+    b.add_relationship(
+        CONTACTS,
+        CONTACT,
+        ACCOUNT,
+        [
+            ("c1", "a1"),
+            ("c1", "a1"),
+            ("c2", "a1"),
+            ("c3", "a3"),
+            ("c3", "a9"),
+        ],
+    )
+    .unwrap();
+    b.add_relationship(
+        PARENT,
+        ACCOUNT,
+        ACCOUNT,
+        [("a1", "a2"), ("a2", "a3"), ("a3", "a1")],
+    )
+    .unwrap();
+    b.build().unwrap()
+}
+
+fn keys(list: &[&str]) -> Vec<String> {
+    list.iter().map(|k| k.to_string()).collect()
+}
+
+fn step(relationship: &str, direction: Direction, target: Option<&str>) -> Step {
+    Step {
+        relationship: relationship.into(),
+        direction,
+        target_class: target.map(Into::into),
+    }
+}
+
+fn rows(list: &[&[&str]]) -> Vec<Vec<String>> {
+    list.iter().map(|row| keys(row)).collect()
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+#[test]
+fn snapshot_carries_its_manifest_and_as_of() {
+    let t = crm();
+    assert_eq!(t.manifest_hash(), "sha256:test");
+    assert_eq!(t.as_of(), "2026-10-22T00:00:00Z");
+    assert_eq!(t.relationships(), vec![CONTACTS, PARENT]);
+}
+
+#[test]
+fn superclass_members_include_subclass_members() {
+    let t = crm();
+    assert_eq!(t.class_size(ACCOUNT).unwrap(), 3);
+    assert_eq!(t.class_size(PREMIUM).unwrap(), 1);
+    // One id per entity: a3 is in both classes and counted once.
+    assert_eq!(t.key_space_size("account").unwrap(), 3);
+    assert!(t.key_space_size("nope").is_err());
+}
+
+#[test]
+fn one_hop_out_keeps_the_cross_key_space_zero_zero_edge() {
+    let t = crm();
+    let got = t
+        .expand(
+            CONTACT,
+            &keys(&["c1", "c2"]),
+            &[step(CONTACTS, Direction::Out, None)],
+            100,
+        )
+        .unwrap();
+    assert_eq!(got, rows(&[&["c1", "a1"], &["c2", "a1"]]));
+}
+
+#[test]
+fn one_hop_in_walks_the_inverse() {
+    let t = crm();
+    let got = t
+        .expand(
+            ACCOUNT,
+            &keys(&["a1"]),
+            &[step(CONTACTS, Direction::In, None)],
+            100,
+        )
+        .unwrap();
+    assert_eq!(got, rows(&[&["a1", "c1"], &["a1", "c2"]]));
+}
+
+#[test]
+fn a_subclass_member_is_reached_through_a_superclass_range() {
+    let t = crm();
+    let got = t
+        .expand(
+            CONTACT,
+            &keys(&["c3"]),
+            &[step(CONTACTS, Direction::Out, None)],
+            100,
+        )
+        .unwrap();
+    assert_eq!(got, rows(&[&["c3", "a3"]]));
+}
+
+#[test]
+fn target_class_narrows_a_hop_to_a_subclass() {
+    let t = crm();
+    let got = t
+        .expand(
+            CONTACT,
+            &keys(&["c1", "c2", "c3"]),
+            &[step(CONTACTS, Direction::Out, Some(PREMIUM))],
+            100,
+        )
+        .unwrap();
+    assert_eq!(got, rows(&[&["c3", "a3"]]));
+}
+
+#[test]
+fn two_hops_return_one_row_per_path() {
+    let t = crm();
+    let got = t
+        .expand(
+            CONTACT,
+            &keys(&["c1", "c2", "c3"]),
+            &[
+                step(CONTACTS, Direction::Out, None),
+                step(PARENT, Direction::Out, None),
+            ],
+            100,
+        )
+        .unwrap();
+    // c1 and c2 both reach a1, so a1→a2 appears once for each: bag semantics.
+    assert_eq!(
+        got,
+        rows(&[
+            &["c1", "a1", "a2"],
+            &["c2", "a1", "a2"],
+            &["c3", "a3", "a1"]
+        ])
+    );
+}
+
+#[test]
+fn dangling_and_repeated_pairs_are_dropped_and_counted() {
+    let t = crm();
+    let stats = t.relationship_stats(CONTACTS).unwrap();
+    assert_eq!(stats.edges, 3);
+    assert_eq!(stats.dangling_dropped, 1);
+    assert_eq!(stats.duplicates_dropped, 1);
+    assert!(stats.approx_bytes > 0);
+}
+
+#[test]
+fn an_edge_to_a_sibling_class_member_dangles() {
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", ["a1"]).unwrap();
+    b.add_class(PREMIUM, "account", ["a2"]).unwrap(); // not linked as a subclass
+    b.add_class(CONTACT, "contact", ["c1"]).unwrap();
+    b.add_relationship(CONTACTS, CONTACT, ACCOUNT, [("c1", "a2")])
+        .unwrap();
+    let t = b.build().unwrap();
+    assert_eq!(t.relationship_stats(CONTACTS).unwrap().dangling_dropped, 1);
+    assert_eq!(t.relationship_stats(CONTACTS).unwrap().edges, 0);
+    let got = t
+        .expand(
+            CONTACT,
+            &keys(&["c1"]),
+            &[step(CONTACTS, Direction::Out, None)],
+            10,
+        )
+        .unwrap();
+    assert!(got.is_empty());
+}
+
+#[test]
+fn start_keys_that_are_not_members_match_nothing() {
+    let t = crm();
+    let got = t
+        .expand(PREMIUM, &keys(&["a1", "nope", "a3", "a3"]), &[], 100)
+        .unwrap();
+    assert_eq!(got, rows(&[&["a3"]]));
+}
+
+#[test]
+fn plus_path_follows_the_cycle_back_to_the_start() {
+    let t = crm();
+    let got = t
+        .reachable(
+            ACCOUNT,
+            &keys(&["a1"]),
+            PARENT,
+            Direction::Out,
+            1,
+            None,
+            100,
+        )
+        .unwrap();
+    assert_eq!(got, pairs(&[("a1", "a2"), ("a1", "a3"), ("a1", "a1")]));
+}
+
+#[test]
+fn star_path_includes_the_start_once() {
+    let t = crm();
+    let got = t
+        .reachable(
+            ACCOUNT,
+            &keys(&["a1"]),
+            PARENT,
+            Direction::Out,
+            0,
+            None,
+            100,
+        )
+        .unwrap();
+    assert_eq!(got, pairs(&[("a1", "a1"), ("a1", "a2"), ("a1", "a3")]));
+}
+
+#[test]
+fn inverse_plus_path_with_a_target_class() {
+    let t = crm();
+    let got = t
+        .reachable(
+            ACCOUNT,
+            &keys(&["a1"]),
+            PARENT,
+            Direction::In,
+            1,
+            Some(PREMIUM),
+            100,
+        )
+        .unwrap();
+    assert_eq!(got, pairs(&[("a1", "a3")]));
+}
+
+#[test]
+fn a_path_over_a_relationship_between_two_key_spaces_is_refused() {
+    let t = crm();
+    let err = t
+        .reachable(
+            CONTACT,
+            &keys(&["c1"]),
+            CONTACTS,
+            Direction::Out,
+            1,
+            None,
+            100,
+        )
+        .unwrap_err();
+    assert!(matches!(err, TopologyError::NotTransitive { .. }));
+}
+
+#[test]
+fn a_hop_from_the_wrong_key_space_is_refused() {
+    let t = crm();
+    let err = t
+        .expand(
+            ACCOUNT,
+            &keys(&["a1"]),
+            &[step(CONTACTS, Direction::Out, None)],
+            100,
+        )
+        .unwrap_err();
+    assert!(matches!(err, TopologyError::StepKeySpace { step: 0, .. }));
+}
+
+#[test]
+fn a_target_class_in_another_key_space_is_refused() {
+    let t = crm();
+    let err = t
+        .expand(
+            CONTACT,
+            &keys(&["c1"]),
+            &[step(CONTACTS, Direction::Out, Some(CONTACT))],
+            100,
+        )
+        .unwrap_err();
+    assert!(matches!(err, TopologyError::InvalidArgument(_)));
+}
+
+#[test]
+fn more_rows_than_the_limit_is_refused_not_truncated() {
+    let t = crm();
+    let err = t
+        .expand(
+            CONTACT,
+            &keys(&["c1", "c2", "c3"]),
+            &[step(CONTACTS, Direction::Out, None)],
+            2,
+        )
+        .unwrap_err();
+    assert_eq!(err, TopologyError::LimitExceeded { limit: 2 });
+    let err = t
+        .reachable(ACCOUNT, &keys(&["a1"]), PARENT, Direction::Out, 1, None, 2)
+        .unwrap_err();
+    assert_eq!(err, TopologyError::LimitExceeded { limit: 2 });
+}
+
+#[test]
+fn unknown_names_are_refused_by_name() {
+    let t = crm();
+    assert_eq!(
+        t.class_size("urn:c#Nope").unwrap_err(),
+        TopologyError::UnknownClass("urn:c#Nope".into())
+    );
+    let err = t
+        .expand(
+            CONTACT,
+            &keys(&["c1"]),
+            &[step("urn:c#nope", Direction::Out, None)],
+            10,
+        )
+        .unwrap_err();
+    assert_eq!(err, TopologyError::UnknownRelationship("urn:c#nope".into()));
+}
+
+#[test]
+fn a_subclass_cycle_is_refused() {
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", ["a1"]).unwrap();
+    b.add_class(PREMIUM, "account", ["a2"]).unwrap();
+    b.add_subclass(PREMIUM, ACCOUNT).unwrap();
+    b.add_subclass(ACCOUNT, PREMIUM).unwrap();
+    assert!(matches!(
+        b.build().unwrap_err(),
+        TopologyError::SubclassCycle(_)
+    ));
+}
+
+#[test]
+fn a_subclass_in_another_key_space_is_refused() {
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", ["a1"]).unwrap();
+    b.add_class(CONTACT, "contact", ["c1"]).unwrap();
+    assert!(matches!(
+        b.add_subclass(CONTACT, ACCOUNT).unwrap_err(),
+        TopologyError::SubclassKeySpace { .. }
+    ));
+}
+
+#[test]
+fn duplicate_and_empty_names_are_refused() {
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", ["a1"]).unwrap();
+    assert_eq!(
+        b.add_class(ACCOUNT, "account", ["a2"]).unwrap_err(),
+        TopologyError::DuplicateClass(ACCOUNT.into())
+    );
+    assert!(b.add_class("", "account", ["a2"]).is_err());
+    assert!(b.add_class(PREMIUM, "account", [""]).is_err());
+    assert!(TopologyBuilder::new("", "t").is_err());
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, []).unwrap();
+    assert_eq!(
+        b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [])
+            .unwrap_err(),
+        TopologyError::DuplicateRelationship(PARENT.into())
+    );
+}
+
+#[test]
+fn a_relationship_with_no_edges_walks_to_nothing() {
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", ["a1"]).unwrap();
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, []).unwrap();
+    let t = b.build().unwrap();
+    assert!(t
+        .expand(
+            ACCOUNT,
+            &keys(&["a1"]),
+            &[step(PARENT, Direction::Out, None)],
+            10
+        )
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        t.reachable(ACCOUNT, &keys(&["a1"]), PARENT, Direction::Out, 0, None, 10)
+            .unwrap(),
+        pairs(&[("a1", "a1")])
+    );
+}
+
+#[test]
+fn direction_parses_only_out_and_in() {
+    assert_eq!(Direction::parse("out").unwrap(), Direction::Out);
+    assert_eq!(Direction::parse("in").unwrap(), Direction::In);
+    assert!(Direction::parse("both").is_err());
+}
