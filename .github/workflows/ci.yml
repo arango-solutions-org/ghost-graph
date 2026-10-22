@@ -1,0 +1,45 @@
+name: CI
+
+# Two jobs: the Rust crate on its own (format, lint, unit tests), and the
+# Python wheel built by maturin and tested through the extension. The Rust
+# tests cover walk semantics; the Python tests check the bindings carry them.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --features python -- -D warnings
+      - run: cargo test
+
+  python:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m venv .venv
+      # VIRTUAL_ENV set explicitly: maturin develop installs into whichever
+      # environment is active (README § Develop).
+      - run: |
+          .venv/bin/pip install "maturin>=1.15,<2" "pytest>=8"
+          VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release
+          .venv/bin/python -m pytest -q tests
+      - run: VIRTUAL_ENV=$PWD/.venv .venv/bin/python scripts/smoke_scale.py --accounts 100000 --edges 1000000
