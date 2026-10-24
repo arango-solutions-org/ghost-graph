@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.86"
 description = "Keys and edges of an ontology's relationships in compressed sparse rows, walked in memory"
 license = "MIT"
-repository = "https://github.com/arango-solutions-org/arango-topology"
+repository = "https://github.com/arango-solutions-org/topology"
 
 [lib]
 name = "arango_topology"
