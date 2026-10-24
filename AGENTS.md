@@ -1,9 +1,9 @@
-# AGENTS.md — arango-topology
+# AGENTS.md — ghost-graph
 
 Canonical instructions for AI coding agents. `CLAUDE.md` is a symlink to this file.
 
 ## Identity
-- PROJECT_ID: arango-topology
+- PROJECT_ID: ghost-graph
 - PROJECT_TYPE: library (Rust, with PyO3 bindings published as a wheel)
 - DESIGN: contextual-data-fabric `docs/architecture/module-05-federated-query-engine/adr/ADR-0011-topology-tier-in-memory-csr.md`; requirements in CDF's M13 spec (`M13 FR-n`)
 

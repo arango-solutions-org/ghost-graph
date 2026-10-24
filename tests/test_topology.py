@@ -1,4 +1,4 @@
-"""The Python surface of arango_topology, end to end through the extension.
+"""The Python surface of ghost_graph, end to end through the extension.
 
 The Rust unit tests (src/tests.rs) cover walk semantics in depth; these check
 that the bindings carry them faithfully: arguments, return shapes, refusals.
@@ -10,7 +10,7 @@ import threading
 
 import pytest
 
-from arango_topology import Topology, TopologyBuilder, TopologyError, TopologyLimitExceeded
+from ghost_graph import Topology, TopologyBuilder, TopologyError, TopologyLimitExceeded
 
 ACCOUNT = "urn:c#Account"
 PREMIUM = "urn:c#PremiumAccount"

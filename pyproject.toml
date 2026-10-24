@@ -3,7 +3,7 @@ requires = ["maturin>=1.15,<2"]
 build-backend = "maturin"
 
 [project]
-name = "arango-topology"
+name = "ghost-graph"
 version = "0.1.0"
 description = "Keys and edges of an ontology's relationships in compressed sparse rows, walked in memory"
 license = "MIT"
@@ -16,4 +16,4 @@ test = ["pytest>=8"]
 [tool.maturin]
 features = ["python"]
 python-source = "python"
-module-name = "arango_topology._core"
+module-name = "ghost_graph._core"
