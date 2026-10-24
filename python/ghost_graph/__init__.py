@@ -14,7 +14,7 @@ Build classes first, then subclass links, then relationships::
     t.reachable(ACCOUNT, ["a1"], PARENT, min_hops=1, limit=1000)
 """
 
-from arango_topology._core import (
+from ghost_graph._core import (
     Topology,
     TopologyBuilder,
     TopologyError,

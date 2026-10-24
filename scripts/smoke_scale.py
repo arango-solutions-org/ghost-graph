@@ -14,7 +14,7 @@ import random
 import statistics
 import time
 
-from arango_topology import TopologyBuilder, TopologyLimitExceeded
+from ghost_graph import TopologyBuilder, TopologyLimitExceeded
 
 ACCOUNT = "urn:c#Account"
 PARENT = "urn:c#parentAccount"

@@ -1,4 +1,4 @@
-//! Python bindings: `arango_topology._core`, re-exported by `arango_topology`.
+//! Python bindings: `ghost_graph._core`, re-exported by `ghost_graph`.
 //!
 //! Walks release the GIL, so several engine threads can walk one topology at
 //! once. Every refusal raises `TopologyError` (a `ValueError`); a walk over its
@@ -27,7 +27,7 @@ fn raise(err: crate::TopologyError) -> PyErr {
 
 /// Build a topology: `add_class` for every class first, then `add_subclass`,
 /// then `add_relationship`, then `build()` once.
-#[pyclass(name = "TopologyBuilder", module = "arango_topology._core")]
+#[pyclass(name = "TopologyBuilder", module = "ghost_graph._core")]
 struct PyTopologyBuilder {
     inner: Option<TopologyBuilder>,
 }
@@ -89,7 +89,7 @@ impl PyTopologyBuilder {
 }
 
 /// A built topology. Immutable: rebuild to change it.
-#[pyclass(name = "Topology", module = "arango_topology._core", frozen)]
+#[pyclass(name = "Topology", module = "ghost_graph._core", frozen)]
 struct PyTopology {
     inner: Topology,
 }

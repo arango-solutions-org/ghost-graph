@@ -1,4 +1,11 @@
-# arango-topology
+# ghost-graph
+
+> The name is a nod to *The Ghost Map* (Steven Johnson, 2006): in 1854 John
+> Snow mapped the Broad Street cholera deaths and found the pump nobody could
+> see. A ghost graph holds the shape of the connections, while the data stays
+> in the systems that own it until a question asks for it. "Ghost" means the
+> data is not here, not that the answer is not grounded: every value an answer
+> shows is fetched from its source and cited.
 
 Keys and edges of an ontology's relationships, held in compressed sparse rows
 and walked in memory. This is the **topology tier** of the Contextual Data
@@ -24,7 +31,7 @@ exactly; this crate owns the API above it.
 ## Use
 
 ```python
-from arango_topology import TopologyBuilder
+from ghost_graph import TopologyBuilder
 
 b = TopologyBuilder(manifest_hash, as_of)
 b.add_class("urn:c#Account", "account", ["a1", "a2"])
