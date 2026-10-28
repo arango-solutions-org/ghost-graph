@@ -8,6 +8,7 @@
 //! - [`Topology::reachable`] is a property path `:p+` or `:p*`, with set
 //!   semantics: each (start, end) pair once, however many paths join them.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use graph_builder::prelude::*;
@@ -68,12 +69,19 @@ impl Direction {
 
 /// One hop of [`Topology::expand`]. `target_class` narrows where the hop may
 /// land (a subclass of the relationship's end class); `None` means the end
-/// class itself.
+/// class itself. `target_keys` narrows it further to those keys — a filter
+/// resolved at the owning source (ADR-0011 D7); `None` means no such filter.
 #[derive(Clone, Debug)]
 pub struct Step {
     pub relationship: String,
     pub direction: Direction,
     pub target_class: Option<String>,
+    pub target_keys: Option<Vec<String>>,
+}
+
+/// The ids of `keys` in `space`. A key the space does not hold matches nothing.
+fn ids(space: &KeySpace, keys: &[String]) -> RoaringBitmap {
+    keys.iter().filter_map(|key| space.id(key)).collect()
 }
 
 // `DirectedCsrGraph` has no `Debug`; show what was built instead.
@@ -197,8 +205,16 @@ impl Topology {
 
     /// The ids of `keys` that are members of `class_iri`, in the order given,
     /// each once. A key that is not a member matches nothing, as in SPARQL.
-    fn resolve_start(&self, class_iri: &str, keys: &[String]) -> Result<(&Class, Vec<u32>)> {
+    /// `None` is every member of the class, in id order.
+    fn resolve_start(
+        &self,
+        class_iri: &str,
+        keys: Option<&[String]>,
+    ) -> Result<(&Class, Vec<u32>)> {
         let class = self.class(class_iri)?;
+        let Some(keys) = keys else {
+            return Ok((class, class.members.iter().collect()));
+        };
         let space = self.space(&class.key_space);
         let mut seen = HashSet::new();
         let ids = keys
@@ -209,13 +225,22 @@ impl Topology {
         Ok((class, ids))
     }
 
-    /// A chain of fixed hops from `start_keys` of `start_class`. Returns one row
-    /// per path: the start key, then the key reached at each hop. More than
-    /// `limit` rows at any hop is refused, never truncated.
+    /// Where a hop may land: `class`'s members, narrowed to `keys` when given.
+    fn landing<'a>(&self, class: &'a Class, keys: Option<&[String]>) -> Cow<'a, RoaringBitmap> {
+        match keys {
+            None => Cow::Borrowed(&class.members),
+            Some(keys) => Cow::Owned(ids(self.space(&class.key_space), keys) & &class.members),
+        }
+    }
+
+    /// A chain of fixed hops from `start_keys` of `start_class` (`None`: every
+    /// member). Returns one row per path: the start key, then the key reached
+    /// at each hop. More than `limit` rows at any hop, the start included, is
+    /// refused, never truncated.
     pub fn expand(
         &self,
         start_class: &str,
-        start_keys: &[String],
+        start_keys: Option<&[String]>,
         steps: &[Step],
         limit: usize,
     ) -> Result<Vec<Vec<String>>> {
@@ -241,12 +266,13 @@ impl Topology {
                 });
             }
             let end = self.landing_class(relationship, step)?;
+            let lands = self.landing(end, step.target_keys.as_deref());
 
             let mut next = Vec::new();
             for row in &rows {
                 let last = row[row.len() - 1];
                 for &neighbor in relationship.neighbors(last, step.direction) {
-                    if end.members.contains(neighbor) {
+                    if lands.contains(neighbor) {
                         if next.len() == limit {
                             return Err(TopologyError::LimitExceeded { limit });
                         }
@@ -292,17 +318,21 @@ impl Topology {
     }
 
     /// The property path `relationship+` (`min_hops` 1) or `relationship*`
-    /// (`min_hops` 0) from each of `start_keys`. Returns each (start, end) pair
-    /// once, nearest first per start. More than `limit` pairs is refused.
+    /// (`min_hops` 0) from each of `start_keys` (`None`: every member of
+    /// `start_class`). Returns each (start, end) pair once, nearest first per
+    /// start. `target_class` and `target_keys` narrow which ends are returned,
+    /// not which nodes the path may pass through. More than `limit` pairs is
+    /// refused.
     #[allow(clippy::too_many_arguments)]
     pub fn reachable(
         &self,
         start_class: &str,
-        start_keys: &[String],
+        start_keys: Option<&[String]>,
         relationship_iri: &str,
         direction: Direction,
         min_hops: u8,
         target_class: Option<&str>,
+        target_keys: Option<&[String]>,
         limit: usize,
     ) -> Result<Vec<(String, String)>> {
         if min_hops > 1 {
@@ -342,7 +372,14 @@ impl Topology {
             None => None,
         };
         let space = self.space(domain_space);
-        let lands = |id: u32| target.is_none_or(|t| t.members.contains(id));
+        let landing = match (target, target_keys) {
+            (Some(target), keys) => Some(self.landing(target, keys)),
+            // No class to narrow by: the start of a `*` path need not be a
+            // member of the relationship's end class.
+            (None, Some(keys)) => Some(Cow::Owned(ids(space, keys))),
+            (None, None) => None,
+        };
+        let lands = |id: u32| landing.as_ref().is_none_or(|l| l.contains(id));
 
         let mut pairs = Vec::new();
         let mut emit = |start: u32, end: u32| -> Result<()> {

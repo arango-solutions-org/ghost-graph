@@ -56,6 +56,14 @@ fn step(relationship: &str, direction: Direction, target: Option<&str>) -> Step 
         relationship: relationship.into(),
         direction,
         target_class: target.map(Into::into),
+        target_keys: None,
+    }
+}
+
+fn landing_on(relationship: &str, direction: Direction, target: Option<&str>, on: &[&str]) -> Step {
+    Step {
+        target_keys: Some(keys(on)),
+        ..step(relationship, direction, target)
     }
 }
 
@@ -93,7 +101,7 @@ fn one_hop_out_keeps_the_cross_key_space_zero_zero_edge() {
     let got = t
         .expand(
             CONTACT,
-            &keys(&["c1", "c2"]),
+            Some(&keys(&["c1", "c2"])),
             &[step(CONTACTS, Direction::Out, None)],
             100,
         )
@@ -107,7 +115,7 @@ fn one_hop_in_walks_the_inverse() {
     let got = t
         .expand(
             ACCOUNT,
-            &keys(&["a1"]),
+            Some(&keys(&["a1"])),
             &[step(CONTACTS, Direction::In, None)],
             100,
         )
@@ -121,7 +129,7 @@ fn a_subclass_member_is_reached_through_a_superclass_range() {
     let got = t
         .expand(
             CONTACT,
-            &keys(&["c3"]),
+            Some(&keys(&["c3"])),
             &[step(CONTACTS, Direction::Out, None)],
             100,
         )
@@ -135,7 +143,7 @@ fn target_class_narrows_a_hop_to_a_subclass() {
     let got = t
         .expand(
             CONTACT,
-            &keys(&["c1", "c2", "c3"]),
+            Some(&keys(&["c1", "c2", "c3"])),
             &[step(CONTACTS, Direction::Out, Some(PREMIUM))],
             100,
         )
@@ -149,7 +157,7 @@ fn two_hops_return_one_row_per_path() {
     let got = t
         .expand(
             CONTACT,
-            &keys(&["c1", "c2", "c3"]),
+            Some(&keys(&["c1", "c2", "c3"])),
             &[
                 step(CONTACTS, Direction::Out, None),
                 step(PARENT, Direction::Out, None),
@@ -192,7 +200,7 @@ fn an_edge_to_a_sibling_class_member_dangles() {
     let got = t
         .expand(
             CONTACT,
-            &keys(&["c1"]),
+            Some(&keys(&["c1"])),
             &[step(CONTACTS, Direction::Out, None)],
             10,
         )
@@ -204,9 +212,114 @@ fn an_edge_to_a_sibling_class_member_dangles() {
 fn start_keys_that_are_not_members_match_nothing() {
     let t = crm();
     let got = t
-        .expand(PREMIUM, &keys(&["a1", "nope", "a3", "a3"]), &[], 100)
+        .expand(PREMIUM, Some(&keys(&["a1", "nope", "a3", "a3"])), &[], 100)
         .unwrap();
     assert_eq!(got, rows(&[&["a3"]]));
+}
+
+#[test]
+fn no_start_keys_starts_from_every_member_of_the_class() {
+    let t = crm();
+    let got = t.expand(ACCOUNT, None, &[], 100).unwrap();
+    assert_eq!(got, rows(&[&["a1"], &["a2"], &["a3"]]));
+    let got = t.expand(PREMIUM, None, &[], 100).unwrap();
+    assert_eq!(got, rows(&[&["a3"]]));
+    let got = t
+        .expand(CONTACT, None, &[step(CONTACTS, Direction::Out, None)], 100)
+        .unwrap();
+    assert_eq!(got, rows(&[&["c1", "a1"], &["c2", "a1"], &["c3", "a3"]]));
+}
+
+#[test]
+fn an_empty_start_list_matches_nothing() {
+    let t = crm();
+    let got = t
+        .expand(
+            CONTACT,
+            Some(&[]),
+            &[step(CONTACTS, Direction::Out, None)],
+            100,
+        )
+        .unwrap();
+    assert!(got.is_empty());
+}
+
+#[test]
+fn a_whole_class_start_over_the_limit_is_refused() {
+    let t = crm();
+    let err = t.expand(ACCOUNT, None, &[], 2).unwrap_err();
+    assert_eq!(err, TopologyError::LimitExceeded { limit: 2 });
+}
+
+#[test]
+fn target_keys_narrow_where_a_hop_lands() {
+    let t = crm();
+    let got = t
+        .expand(
+            CONTACT,
+            None,
+            &[landing_on(CONTACTS, Direction::Out, None, &["a3", "nope"])],
+            100,
+        )
+        .unwrap();
+    assert_eq!(got, rows(&[&["c3", "a3"]]));
+    // A filter on a middle hop: only paths through a1 go on.
+    let got = t
+        .expand(
+            CONTACT,
+            None,
+            &[
+                landing_on(CONTACTS, Direction::Out, None, &["a1"]),
+                step(PARENT, Direction::Out, None),
+            ],
+            100,
+        )
+        .unwrap();
+    assert_eq!(got, rows(&[&["c1", "a1", "a2"], &["c2", "a1", "a2"]]));
+}
+
+#[test]
+fn target_keys_and_target_class_both_apply() {
+    let t = crm();
+    let all = Some(&keys(&["c1", "c2", "c3"])[..]);
+    let got = t
+        .expand(
+            CONTACT,
+            all,
+            &[landing_on(
+                CONTACTS,
+                Direction::Out,
+                Some(PREMIUM),
+                &["a1", "a3"],
+            )],
+            100,
+        )
+        .unwrap();
+    assert_eq!(got, rows(&[&["c3", "a3"]]));
+    let got = t
+        .expand(
+            CONTACT,
+            all,
+            &[landing_on(CONTACTS, Direction::Out, Some(PREMIUM), &["a1"])],
+            100,
+        )
+        .unwrap();
+    assert!(got.is_empty());
+}
+
+#[test]
+fn target_keys_are_read_in_the_landing_key_space() {
+    // c1 and a1 are both id 0; a contact key must not let a hop land on a1.
+    let t = crm();
+    let got = t
+        .expand(
+            CONTACT,
+            None,
+            &[landing_on(CONTACTS, Direction::Out, None, &["c1"])],
+            100,
+        )
+        .unwrap();
+    assert!(got.is_empty());
 }
 
 #[test]
@@ -215,10 +328,11 @@ fn plus_path_follows_the_cycle_back_to_the_start() {
     let got = t
         .reachable(
             ACCOUNT,
-            &keys(&["a1"]),
+            Some(&keys(&["a1"])),
             PARENT,
             Direction::Out,
             1,
+            None,
             None,
             100,
         )
@@ -232,10 +346,11 @@ fn star_path_includes_the_start_once() {
     let got = t
         .reachable(
             ACCOUNT,
-            &keys(&["a1"]),
+            Some(&keys(&["a1"])),
             PARENT,
             Direction::Out,
             0,
+            None,
             None,
             100,
         )
@@ -249,11 +364,58 @@ fn inverse_plus_path_with_a_target_class() {
     let got = t
         .reachable(
             ACCOUNT,
-            &keys(&["a1"]),
+            Some(&keys(&["a1"])),
             PARENT,
             Direction::In,
             1,
             Some(PREMIUM),
+            None,
+            100,
+        )
+        .unwrap();
+    assert_eq!(got, pairs(&[("a1", "a3")]));
+}
+
+#[test]
+fn reachable_from_every_member_of_the_class() {
+    let t = crm();
+    let got = t
+        .reachable(PREMIUM, None, PARENT, Direction::Out, 1, None, None, 100)
+        .unwrap();
+    assert_eq!(got, pairs(&[("a3", "a1"), ("a3", "a2"), ("a3", "a3")]));
+}
+
+#[test]
+fn target_keys_narrow_the_ends_of_a_path_not_its_route() {
+    let t = crm();
+    let a1 = Some(&keys(&["a1"])[..]);
+    // a3 is reached through a2, which is not an end the caller asked for.
+    let got = t
+        .reachable(
+            ACCOUNT,
+            a1,
+            PARENT,
+            Direction::Out,
+            1,
+            None,
+            Some(&keys(&["a3"])),
+            100,
+        )
+        .unwrap();
+    assert_eq!(got, pairs(&[("a1", "a3")]));
+    let got = t
+        .reachable(ACCOUNT, a1, PARENT, Direction::Out, 0, None, a1, 100)
+        .unwrap();
+    assert_eq!(got, pairs(&[("a1", "a1")]));
+    let got = t
+        .reachable(
+            ACCOUNT,
+            a1,
+            PARENT,
+            Direction::Out,
+            1,
+            Some(PREMIUM),
+            Some(&keys(&["a1", "a3"])),
             100,
         )
         .unwrap();
@@ -266,10 +428,11 @@ fn a_path_over_a_relationship_between_two_key_spaces_is_refused() {
     let err = t
         .reachable(
             CONTACT,
-            &keys(&["c1"]),
+            Some(&keys(&["c1"])),
             CONTACTS,
             Direction::Out,
             1,
+            None,
             None,
             100,
         )
@@ -283,7 +446,7 @@ fn a_hop_from_the_wrong_key_space_is_refused() {
     let err = t
         .expand(
             ACCOUNT,
-            &keys(&["a1"]),
+            Some(&keys(&["a1"])),
             &[step(CONTACTS, Direction::Out, None)],
             100,
         )
@@ -297,7 +460,7 @@ fn a_target_class_in_another_key_space_is_refused() {
     let err = t
         .expand(
             CONTACT,
-            &keys(&["c1"]),
+            Some(&keys(&["c1"])),
             &[step(CONTACTS, Direction::Out, Some(CONTACT))],
             100,
         )
@@ -311,14 +474,23 @@ fn more_rows_than_the_limit_is_refused_not_truncated() {
     let err = t
         .expand(
             CONTACT,
-            &keys(&["c1", "c2", "c3"]),
+            Some(&keys(&["c1", "c2", "c3"])),
             &[step(CONTACTS, Direction::Out, None)],
             2,
         )
         .unwrap_err();
     assert_eq!(err, TopologyError::LimitExceeded { limit: 2 });
     let err = t
-        .reachable(ACCOUNT, &keys(&["a1"]), PARENT, Direction::Out, 1, None, 2)
+        .reachable(
+            ACCOUNT,
+            Some(&keys(&["a1"])),
+            PARENT,
+            Direction::Out,
+            1,
+            None,
+            None,
+            2,
+        )
         .unwrap_err();
     assert_eq!(err, TopologyError::LimitExceeded { limit: 2 });
 }
@@ -333,7 +505,7 @@ fn unknown_names_are_refused_by_name() {
     let err = t
         .expand(
             CONTACT,
-            &keys(&["c1"]),
+            Some(&keys(&["c1"])),
             &[step("urn:c#nope", Direction::Out, None)],
             10,
         )
@@ -393,15 +565,24 @@ fn a_relationship_with_no_edges_walks_to_nothing() {
     assert!(t
         .expand(
             ACCOUNT,
-            &keys(&["a1"]),
+            Some(&keys(&["a1"])),
             &[step(PARENT, Direction::Out, None)],
             10
         )
         .unwrap()
         .is_empty());
     assert_eq!(
-        t.reachable(ACCOUNT, &keys(&["a1"]), PARENT, Direction::Out, 0, None, 10)
-            .unwrap(),
+        t.reachable(
+            ACCOUNT,
+            Some(&keys(&["a1"])),
+            PARENT,
+            Direction::Out,
+            0,
+            None,
+            None,
+            10
+        )
+        .unwrap(),
         pairs(&[("a1", "a1")])
     );
 }

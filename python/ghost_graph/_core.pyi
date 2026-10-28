@@ -28,18 +28,21 @@ class Topology:
     def expand(
         self,
         start_class: str,
-        start_keys: Sequence[str],
-        steps: Sequence[tuple[str, str, str | None]],
+        start_keys: Sequence[str] | None,
+        steps: Sequence[
+            tuple[str, str, str | None] | tuple[str, str, str | None, Sequence[str] | None]
+        ],
         limit: int,
     ) -> list[list[str]]: ...
     def reachable(
         self,
         start_class: str,
-        start_keys: Sequence[str],
+        start_keys: Sequence[str] | None,
         relationship: str,
         *,
         direction: str = "out",
         min_hops: int = 1,
         target_class: str | None = None,
+        target_keys: Sequence[str] | None = None,
         limit: int,
     ) -> list[tuple[str, str]]: ...

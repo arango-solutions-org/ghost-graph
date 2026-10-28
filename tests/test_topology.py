@@ -69,6 +69,32 @@ def test_reachable_plus_and_star(crm):
     ) == [("a1", "a3")]
 
 
+def test_none_starts_from_every_member(crm):
+    assert crm.expand(ACCOUNT, None, [], 100) == [["a1"], ["a2"], ["a3"]]
+    assert crm.expand(CONTACT, [], [(CONTACTS, "out", None)], 100) == []
+    assert crm.reachable(PREMIUM, None, PARENT, limit=100) == [
+        ("a3", "a1"), ("a3", "a2"), ("a3", "a3"),
+    ]
+
+
+def test_target_keys_narrow_where_a_walk_lands(crm):
+    assert crm.expand(CONTACT, None, [(CONTACTS, "out", None, ["a3"])], 100) == [["c3", "a3"]]
+    # A four-tuple with None is the same as a three-tuple; both mix in one walk.
+    assert crm.expand(
+        CONTACT, ["c1"], [(CONTACTS, "out", None, None), (PARENT, "out", None)], 100
+    ) == [["c1", "a1", "a2"]]
+    assert crm.reachable(ACCOUNT, ["a1"], PARENT, target_keys=["a3"], limit=100) == [("a1", "a3")]
+
+
+def test_a_bare_string_is_not_a_list_of_keys(crm):
+    with pytest.raises(TypeError):
+        crm.expand(ACCOUNT, "a1", [], 100)
+    with pytest.raises(TypeError):
+        crm.expand(CONTACT, None, [(CONTACTS, "out", None, "a3")], 100)
+    with pytest.raises(TypeError):
+        crm.reachable(ACCOUNT, ["a1"], PARENT, target_keys="a3", limit=100)
+
+
 def test_stats_count_dangling_and_duplicates(crm):
     stats = crm.relationship_stats(CONTACTS)
     assert stats["edges"] == 3
