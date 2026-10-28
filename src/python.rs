@@ -88,6 +88,29 @@ impl PyTopologyBuilder {
     }
 }
 
+/// One hop as Python spells it: `(relationship, direction, target_class)`,
+/// with the keys the hop may land on as an optional fourth element.
+#[derive(FromPyObject)]
+enum PyStep {
+    Narrowed(String, String, Option<String>, Option<Vec<String>>),
+    Plain(String, String, Option<String>),
+}
+
+impl PyStep {
+    fn into_step(self) -> crate::Result<Step> {
+        let (relationship, direction, target_class, target_keys) = match self {
+            Self::Narrowed(r, d, c, k) => (r, d, c, k),
+            Self::Plain(r, d, c) => (r, d, c, None),
+        };
+        Ok(Step {
+            relationship,
+            direction: Direction::parse(&direction)?,
+            target_class,
+            target_keys,
+        })
+    }
+}
+
 /// A built topology. Immutable: rebuild to change it.
 #[pyclass(name = "Topology", module = "ghost_graph._core", frozen)]
 struct PyTopology {
@@ -141,46 +164,45 @@ impl PyTopology {
         ]))
     }
 
-    /// A chain of fixed hops. `steps` is a list of
-    /// `(relationship_iri, "out" | "in", target_class_iri | None)`. Returns one
-    /// tuple per path: the start key, then the key reached at each hop.
+    /// A chain of fixed hops from `start_keys` (`None`: every member of
+    /// `start_class`). `steps` is a list of
+    /// `(relationship_iri, "out" | "in", target_class_iri | None)`, each
+    /// optionally with a fourth element, the keys the hop may land on. Returns
+    /// one list per path: the start key, then the key reached at each hop.
     fn expand(
         &self,
         py: Python<'_>,
         start_class: &str,
-        start_keys: Vec<String>,
-        steps: Vec<(String, String, Option<String>)>,
+        start_keys: Option<Vec<String>>,
+        steps: Vec<PyStep>,
         limit: usize,
     ) -> PyResult<Vec<Vec<String>>> {
         let steps = steps
             .into_iter()
-            .map(|(relationship, direction, target_class)| {
-                Ok(Step {
-                    relationship,
-                    direction: Direction::parse(&direction)?,
-                    target_class,
-                })
-            })
+            .map(PyStep::into_step)
             .collect::<crate::Result<Vec<Step>>>()
             .map_err(raise)?;
         let topology = &self.inner;
-        py.detach(|| topology.expand(start_class, &start_keys, &steps, limit))
+        py.detach(|| topology.expand(start_class, start_keys.as_deref(), &steps, limit))
             .map_err(raise)
     }
 
     /// The property path `relationship+` (`min_hops=1`) or `relationship*`
-    /// (`min_hops=0`), as distinct `(start, end)` pairs.
-    #[pyo3(signature = (start_class, start_keys, relationship, *, direction = "out", min_hops = 1, target_class = None, limit))]
+    /// (`min_hops=0`) from `start_keys` (`None`: every member of
+    /// `start_class`), as distinct `(start, end)` pairs. `target_class` and
+    /// `target_keys` narrow which ends are returned.
+    #[pyo3(signature = (start_class, start_keys, relationship, *, direction = "out", min_hops = 1, target_class = None, target_keys = None, limit))]
     #[allow(clippy::too_many_arguments)]
     fn reachable(
         &self,
         py: Python<'_>,
         start_class: &str,
-        start_keys: Vec<String>,
+        start_keys: Option<Vec<String>>,
         relationship: &str,
         direction: &str,
         min_hops: u8,
         target_class: Option<&str>,
+        target_keys: Option<Vec<String>>,
         limit: usize,
     ) -> PyResult<Vec<(String, String)>> {
         let direction = Direction::parse(direction).map_err(raise)?;
@@ -188,11 +210,12 @@ impl PyTopology {
         py.detach(|| {
             topology.reachable(
                 start_class,
-                &start_keys,
+                start_keys.as_deref(),
                 relationship,
                 direction,
                 min_hops,
                 target_class,
+                target_keys.as_deref(),
                 limit,
             )
         })

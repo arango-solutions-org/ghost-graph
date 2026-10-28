@@ -12,6 +12,10 @@ Build classes first, then subclass links, then relationships::
     t = b.build()
     t.expand(ACCOUNT, ["a1"], [(PARENT, "out", None)], limit=1000)
     t.reachable(ACCOUNT, ["a1"], PARENT, min_hops=1, limit=1000)
+
+``None`` for the start keys walks from every member of the start class. A
+step's optional fourth element, and ``reachable``'s ``target_keys``, narrow
+where a walk may land to keys a source has already filtered.
 """
 
 from ghost_graph._core import (
