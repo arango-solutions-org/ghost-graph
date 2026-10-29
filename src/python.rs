@@ -26,7 +26,8 @@ fn raise(err: crate::TopologyError) -> PyErr {
 }
 
 /// Build a topology: `add_class` for every class first, then `add_subclass`,
-/// then `add_relationship`, then `build()` once.
+/// then `add_relationship` (and `extend_relationship` for later batches of its
+/// pairs), then `build()` once.
 #[pyclass(name = "TopologyBuilder", module = "ghost_graph._core")]
 struct PyTopologyBuilder {
     inner: Option<TopologyBuilder>,
@@ -75,6 +76,12 @@ impl PyTopologyBuilder {
                 range,
                 pairs.iter().map(|(s, o)| (s.as_str(), o.as_str())),
             )
+            .map_err(raise)
+    }
+
+    fn extend_relationship(&mut self, iri: &str, pairs: Vec<(String, String)>) -> PyResult<()> {
+        self.builder()?
+            .extend_relationship(iri, pairs.iter().map(|(s, o)| (s.as_str(), o.as_str())))
             .map_err(raise)
     }
 

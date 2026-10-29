@@ -593,3 +593,47 @@ fn direction_parses_only_out_and_in() {
     assert_eq!(Direction::parse("in").unwrap(), Direction::In);
     assert!(Direction::parse("both").is_err());
 }
+
+#[test]
+fn a_relationship_added_in_batches_builds_as_if_added_at_once() {
+    let mut batched = TopologyBuilder::new("h", "t").unwrap();
+    let mut whole = TopologyBuilder::new("h", "t").unwrap();
+    for b in [&mut batched, &mut whole] {
+        b.add_class(ACCOUNT, "account", ["a1", "a2", "a3"]).unwrap();
+    }
+    batched
+        .add_relationship(PARENT, ACCOUNT, ACCOUNT, [("a1", "a2")])
+        .unwrap();
+    // A pair repeated across batches, and one that dangles.
+    batched
+        .extend_relationship(PARENT, [("a1", "a2"), ("a2", "a3"), ("a3", "gone")])
+        .unwrap();
+    whole
+        .add_relationship(
+            PARENT,
+            ACCOUNT,
+            ACCOUNT,
+            [("a1", "a2"), ("a1", "a2"), ("a2", "a3"), ("a3", "gone")],
+        )
+        .unwrap();
+    let (batched, whole) = (batched.build().unwrap(), whole.build().unwrap());
+    assert_eq!(
+        batched.relationship_stats(PARENT).unwrap(),
+        whole.relationship_stats(PARENT).unwrap()
+    );
+    let walk = |t: &Topology| {
+        t.expand(ACCOUNT, None, &[step(PARENT, Direction::Out, None)], 10)
+            .unwrap()
+    };
+    assert_eq!(walk(&batched), walk(&whole));
+}
+
+#[test]
+fn extending_a_relationship_never_registered_is_refused() {
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", ["a1"]).unwrap();
+    assert_eq!(
+        b.extend_relationship(PARENT, [("a1", "a1")]).unwrap_err(),
+        TopologyError::UnknownRelationship(PARENT.into())
+    );
+}
