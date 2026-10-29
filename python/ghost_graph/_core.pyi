@@ -37,6 +37,15 @@ class Topology:
         ],
         limit: int,
     ) -> list[list[str]]: ...
+    def expand_columns(
+        self,
+        start_class: str,
+        start_keys: Sequence[str] | None,
+        steps: Sequence[
+            tuple[str, str, str | None] | tuple[str, str, str | None, Sequence[str] | None]
+        ],
+        limit: int,
+    ) -> list[list[str]]: ...
     def reachable(
         self,
         start_class: str,

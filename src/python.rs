@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyList;
 
 use crate::{Direction, Step, Topology, TopologyBuilder};
 
@@ -192,6 +193,33 @@ impl PyTopology {
         let topology = &self.inner;
         py.detach(|| topology.expand(start_class, start_keys.as_deref(), &steps, limit))
             .map_err(raise)
+    }
+
+    /// `expand` as columns: one list of keys per position in the path, start
+    /// first, every list in path order. No list per path, which is most of
+    /// what a wide result costs in Python.
+    fn expand_columns<'py>(
+        &self,
+        py: Python<'py>,
+        start_class: &str,
+        start_keys: Option<Vec<String>>,
+        steps: Vec<PyStep>,
+        limit: usize,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let steps = steps
+            .into_iter()
+            .map(PyStep::into_step)
+            .collect::<crate::Result<Vec<Step>>>()
+            .map_err(raise)?;
+        let topology = &self.inner;
+        let columns = py
+            .detach(|| topology.expand_columns(start_class, start_keys.as_deref(), &steps, limit))
+            .map_err(raise)?;
+        let lists = columns
+            .into_iter()
+            .map(|column| PyList::new(py, column))
+            .collect::<PyResult<Vec<_>>>()?;
+        PyList::new(py, lists)
     }
 
     /// The property path `relationship+` (`min_hops=1`) or `relationship*`

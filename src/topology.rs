@@ -244,12 +244,36 @@ impl Topology {
         steps: &[Step],
         limit: usize,
     ) -> Result<Vec<Vec<String>>> {
+        let columns = self.expand_columns(start_class, start_keys, steps, limit)?;
+        let rows = columns.first().map_or(0, Vec::len);
+        Ok((0..rows)
+            .map(|row| {
+                columns
+                    .iter()
+                    .map(|column| column[row].to_owned())
+                    .collect()
+            })
+            .collect())
+    }
+
+    /// [`Topology::expand`] as columns: one per position in the path, start
+    /// first, each holding that position's key for every path in the same
+    /// order. Keys are borrowed from the topology, so a caller can hand them
+    /// on (to Python, say) without a copy per key and without a container per
+    /// path.
+    pub fn expand_columns(
+        &self,
+        start_class: &str,
+        start_keys: Option<&[String]>,
+        steps: &[Step],
+        limit: usize,
+    ) -> Result<Vec<Vec<&str>>> {
         let (class, starts) = self.resolve_start(start_class, start_keys)?;
         if starts.len() > limit {
             return Err(TopologyError::LimitExceeded { limit });
         }
         let mut spaces: Vec<&str> = vec![&class.key_space];
-        let mut rows: Vec<Vec<u32>> = starts.into_iter().map(|id| vec![id]).collect();
+        let mut columns: Vec<Vec<u32>> = vec![starts];
 
         for (index, step) in steps.iter().enumerate() {
             let relationship = self.relationship(&step.relationship)?;
@@ -268,32 +292,33 @@ impl Topology {
             let end = self.landing_class(relationship, step)?;
             let lands = self.landing(end, step.target_keys.as_deref());
 
-            let mut next = Vec::new();
-            for row in &rows {
-                let last = row[row.len() - 1];
+            // Each new path extends the path at `origin` by `next`.
+            let mut origin: Vec<usize> = Vec::new();
+            let mut next: Vec<u32> = Vec::new();
+            for (path, &last) in columns[columns.len() - 1].iter().enumerate() {
                 for &neighbor in relationship.neighbors(last, step.direction) {
                     if lands.contains(neighbor) {
                         if next.len() == limit {
                             return Err(TopologyError::LimitExceeded { limit });
                         }
-                        let mut extended = Vec::with_capacity(row.len() + 1);
-                        extended.extend_from_slice(row);
-                        extended.push(neighbor);
-                        next.push(extended);
+                        origin.push(path);
+                        next.push(neighbor);
                     }
                 }
             }
-            rows = next;
+            for column in &mut columns {
+                *column = origin.iter().map(|&path| column[path]).collect();
+            }
+            columns.push(next);
             spaces.push(&end.key_space);
         }
 
-        Ok(rows
+        Ok(columns
             .into_iter()
-            .map(|row| {
-                row.into_iter()
-                    .zip(&spaces)
-                    .map(|(id, space)| self.space(space).key(id).to_owned())
-                    .collect()
+            .zip(&spaces)
+            .map(|(column, space)| {
+                let space = self.space(space);
+                column.into_iter().map(|id| space.key(id)).collect()
             })
             .collect())
     }

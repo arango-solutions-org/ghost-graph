@@ -187,3 +187,14 @@ def test_the_build_profile_is_visible():
     import ghost_graph
 
     assert isinstance(ghost_graph.DEBUG_BUILD, bool)
+
+
+def test_expand_columns_is_expand_transposed(crm):
+    steps = [(CONTACTS, "out", None), (PARENT, "out", None)]
+    rows = crm.expand(CONTACT, None, steps, limit=100)
+    columns = crm.expand_columns(CONTACT, None, steps, limit=100)
+    assert len(columns) == 3
+    assert [list(row) for row in zip(*columns)] == rows
+    assert crm.expand_columns(CONTACT, [], steps, limit=100) == [[], [], []]
+    with pytest.raises(TopologyLimitExceeded):
+        crm.expand_columns(CONTACT, None, steps[:1], limit=1)
