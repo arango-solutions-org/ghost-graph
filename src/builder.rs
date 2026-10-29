@@ -123,25 +123,41 @@ impl TopologyBuilder {
         if self.relationships.contains_key(iri) {
             return Err(TopologyError::DuplicateRelationship(iri.to_owned()));
         }
-        let domain_space = &self.key_spaces[&self.class(domain)?.key_space];
-        let range_space = &self.key_spaces[&self.class(range)?.key_space];
-        let mut resolved = Vec::new();
-        let mut unknown = 0;
-        for (subject, object) in pairs {
-            match (domain_space.id(subject), range_space.id(object)) {
-                (Some(s), Some(o)) => resolved.push((s, o)),
-                _ => unknown += 1,
-            }
-        }
+        self.class(domain)?;
+        self.class(range)?;
         self.relationships.insert(
             iri.to_owned(),
             PendingRelationship {
                 domain: domain.to_owned(),
                 range: range.to_owned(),
-                pairs: resolved,
-                unknown,
+                pairs: Vec::new(),
+                unknown: 0,
             },
         );
+        self.extend_relationship(iri, pairs)
+    }
+
+    /// Append (subject key, object key) pairs to a relationship already
+    /// registered, so its edges can be read and added in batches without the
+    /// caller holding them all. Pairs repeated across batches, and pairs that
+    /// dangle, are dropped and counted at build as if added at once.
+    pub fn extend_relationship<'a>(
+        &mut self,
+        iri: &str,
+        pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<()> {
+        let pending = self
+            .relationships
+            .get_mut(iri)
+            .ok_or_else(|| TopologyError::UnknownRelationship(iri.to_owned()))?;
+        let domain_space = &self.key_spaces[&self.classes[&pending.domain].key_space];
+        let range_space = &self.key_spaces[&self.classes[&pending.range].key_space];
+        for (subject, object) in pairs {
+            match (domain_space.id(subject), range_space.id(object)) {
+                (Some(s), Some(o)) => pending.pairs.push((s, o)),
+                _ => pending.unknown += 1,
+            }
+        }
         Ok(())
     }
 

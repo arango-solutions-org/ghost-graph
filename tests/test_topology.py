@@ -160,3 +160,24 @@ def test_walks_run_concurrently_from_threads(crm):
         t.join()
     assert len(results) == 8
     assert all(r == results[0] for r in results)
+
+
+def test_a_relationship_can_be_added_in_batches():
+    b = TopologyBuilder("sha256:abc", "2026-10-29T00:00:00Z")
+    b.add_class(ACCOUNT, "account", ["a1", "a2", "a3"])
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [("a1", "a2")])
+    b.extend_relationship(PARENT, [("a1", "a2"), ("a2", "a3"), ("a3", "gone")])
+    t = b.build()
+    stats = t.relationship_stats(PARENT)
+    assert (stats["edges"], stats["dangling_dropped"], stats["duplicates_dropped"]) == (2, 1, 1)
+    assert t.expand(ACCOUNT, None, [(PARENT, "out", None)], limit=10) == [
+        ["a1", "a2"],
+        ["a2", "a3"],
+    ]
+
+
+def test_extending_a_relationship_never_added_raises():
+    b = TopologyBuilder("sha256:abc", "2026-10-29T00:00:00Z")
+    b.add_class(ACCOUNT, "account", ["a1"])
+    with pytest.raises(TopologyError, match="not registered"):
+        b.extend_relationship(PARENT, [("a1", "a1")])
