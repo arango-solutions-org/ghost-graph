@@ -2,6 +2,8 @@
 
 from collections.abc import Sequence
 
+DEBUG_BUILD: bool
+
 class TopologyError(ValueError): ...
 class TopologyLimitExceeded(TopologyError): ...
 

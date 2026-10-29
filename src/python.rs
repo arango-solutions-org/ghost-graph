@@ -243,6 +243,8 @@ impl PyTopology {
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTopologyBuilder>()?;
     m.add_class::<PyTopology>()?;
+    // A debug build walks many times slower: a benchmark must be able to tell.
+    m.add("DEBUG_BUILD", cfg!(debug_assertions))?;
     m.add("TopologyError", m.py().get_type::<TopologyError>())?;
     m.add(
         "TopologyLimitExceeded",

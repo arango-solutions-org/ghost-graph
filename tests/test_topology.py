@@ -181,3 +181,9 @@ def test_extending_a_relationship_never_added_raises():
     b.add_class(ACCOUNT, "account", ["a1"])
     with pytest.raises(TopologyError, match="not registered"):
         b.extend_relationship(PARENT, [("a1", "a1")])
+
+
+def test_the_build_profile_is_visible():
+    import ghost_graph
+
+    assert isinstance(ghost_graph.DEBUG_BUILD, bool)
