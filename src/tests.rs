@@ -637,3 +637,54 @@ fn extending_a_relationship_never_registered_is_refused() {
         TopologyError::UnknownRelationship(PARENT.into())
     );
 }
+
+/// A walk to run both ways: start class, start keys, steps.
+type WalkCase<'a> = (&'a str, Option<Vec<String>>, Vec<Step>);
+
+#[test]
+fn expand_columns_is_expand_transposed() {
+    let t = crm();
+    let walks: Vec<WalkCase> = vec![
+        (CONTACT, None, vec![step(CONTACTS, Direction::Out, None)]),
+        (
+            CONTACT,
+            None,
+            vec![
+                step(CONTACTS, Direction::Out, None),
+                step(PARENT, Direction::Out, None),
+            ],
+        ),
+        (
+            ACCOUNT,
+            Some(keys(&["a1", "a2"])),
+            vec![step(CONTACTS, Direction::In, None)],
+        ),
+        // No path: as many columns as positions, each empty.
+        (
+            CONTACT,
+            Some(keys(&[])),
+            vec![step(CONTACTS, Direction::Out, None)],
+        ),
+    ];
+    for (class, start, steps) in walks {
+        let rows = t.expand(class, start.as_deref(), &steps, 100).unwrap();
+        let columns = t
+            .expand_columns(class, start.as_deref(), &steps, 100)
+            .unwrap();
+        assert_eq!(columns.len(), steps.len() + 1);
+        let transposed: Vec<Vec<String>> = (0..columns[0].len())
+            .map(|row| columns.iter().map(|c| c[row].to_owned()).collect())
+            .collect();
+        assert_eq!(transposed, rows);
+    }
+}
+
+#[test]
+fn expand_columns_refuses_over_the_limit() {
+    let t = crm();
+    let steps = [step(CONTACTS, Direction::Out, None)];
+    assert_eq!(
+        t.expand_columns(CONTACT, None, &steps, 1).unwrap_err(),
+        TopologyError::LimitExceeded { limit: 1 }
+    );
+}
