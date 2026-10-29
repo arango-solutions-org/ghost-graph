@@ -19,10 +19,11 @@ where a walk may land to keys a source has already filtered.
 """
 
 from ghost_graph._core import (
+    DEBUG_BUILD,
     Topology,
     TopologyBuilder,
     TopologyError,
     TopologyLimitExceeded,
 )
 
-__all__ = ["Topology", "TopologyBuilder", "TopologyError", "TopologyLimitExceeded"]
+__all__ = ["DEBUG_BUILD", "Topology", "TopologyBuilder", "TopologyError", "TopologyLimitExceeded"]
