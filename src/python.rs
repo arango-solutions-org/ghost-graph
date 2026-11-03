@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyList;
+use pyo3::types::{PyList, PyString};
 
 use crate::{Direction, Step, Topology, TopologyBuilder};
 
@@ -119,6 +119,33 @@ impl PyStep {
     }
 }
 
+fn into_steps(steps: Vec<PyStep>) -> PyResult<Vec<Step>> {
+    steps
+        .into_iter()
+        .map(PyStep::into_step)
+        .collect::<crate::Result<Vec<Step>>>()
+        .map_err(raise)
+}
+
+/// A column of keys as a Python list. Paths that share a prefix are adjacent,
+/// so a key repeated by fan-out comes in runs; a run shares one string.
+fn key_list<'py>(py: Python<'py>, column: Vec<&str>) -> PyResult<Bound<'py, PyList>> {
+    let mut items: Vec<Bound<'py, PyString>> = Vec::with_capacity(column.len());
+    let mut previous: Option<&str> = None;
+    for key in column {
+        // Keys are borrowed from the topology, so a repeat is the same slice.
+        match (previous, items.last()) {
+            (Some(prior), Some(item)) if std::ptr::eq(prior, key) => {
+                let item = item.clone();
+                items.push(item);
+            }
+            _ => items.push(PyString::new(py, key)),
+        }
+        previous = Some(key);
+    }
+    PyList::new(py, items)
+}
+
 /// A built topology. Immutable: rebuild to change it.
 #[pyclass(name = "Topology", module = "ghost_graph._core", frozen)]
 struct PyTopology {
@@ -185,11 +212,7 @@ impl PyTopology {
         steps: Vec<PyStep>,
         limit: usize,
     ) -> PyResult<Vec<Vec<String>>> {
-        let steps = steps
-            .into_iter()
-            .map(PyStep::into_step)
-            .collect::<crate::Result<Vec<Step>>>()
-            .map_err(raise)?;
+        let steps = into_steps(steps)?;
         let topology = &self.inner;
         py.detach(|| topology.expand(start_class, start_keys.as_deref(), &steps, limit))
             .map_err(raise)
@@ -197,7 +220,8 @@ impl PyTopology {
 
     /// `expand` as columns: one list of keys per position in the path, start
     /// first, every list in path order. No list per path, which is most of
-    /// what a wide result costs in Python.
+    /// what a wide result costs in Python, and a key repeated down a column by
+    /// fan-out is one string, not one per path.
     fn expand_columns<'py>(
         &self,
         py: Python<'py>,
@@ -206,18 +230,14 @@ impl PyTopology {
         steps: Vec<PyStep>,
         limit: usize,
     ) -> PyResult<Bound<'py, PyList>> {
-        let steps = steps
-            .into_iter()
-            .map(PyStep::into_step)
-            .collect::<crate::Result<Vec<Step>>>()
-            .map_err(raise)?;
+        let steps = into_steps(steps)?;
         let topology = &self.inner;
         let columns = py
             .detach(|| topology.expand_columns(start_class, start_keys.as_deref(), &steps, limit))
             .map_err(raise)?;
         let lists = columns
             .into_iter()
-            .map(|column| PyList::new(py, column))
+            .map(|column| key_list(py, column))
             .collect::<PyResult<Vec<_>>>()?;
         PyList::new(py, lists)
     }

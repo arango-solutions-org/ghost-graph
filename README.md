@@ -50,6 +50,15 @@ empty list matches nothing. A step's optional fourth element (and
 in the landing class's key space, so a key from another key space matches
 nothing.
 
+A walk's `limit` counts its starts as well as its rows (`expand`) or pairs
+(`reachable`), so a whole-class walk on a class larger than the limit is
+refused before it starts.
+
+Classes and subclass links come before the first relationship, which makes
+class membership final; one added after it is refused. A relationship's pairs
+can then arrive in batches (`extend_relationship`) and build exactly as if
+added at once.
+
 ## Develop
 
 ```sh

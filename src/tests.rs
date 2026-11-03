@@ -688,3 +688,122 @@ fn expand_columns_refuses_over_the_limit() {
         TopologyError::LimitExceeded { limit: 1 }
     );
 }
+
+#[test]
+fn a_three_hop_walk_rebuilds_each_path_from_its_start() {
+    // Up the parent cycle twice, then out to contacts: a1 fans out to c1, c2.
+    let t = crm();
+    let steps = [
+        step(PARENT, Direction::In, None),
+        step(PARENT, Direction::In, None),
+        step(CONTACTS, Direction::In, None),
+    ];
+    let start = keys(&["a1", "a2", "a3"]);
+    let expected = rows(&[
+        &["a2", "a1", "a3", "c3"],
+        &["a3", "a2", "a1", "c1"],
+        &["a3", "a2", "a1", "c2"],
+    ]);
+    assert_eq!(
+        t.expand(ACCOUNT, Some(&start), &steps, 10).unwrap(),
+        expected
+    );
+    let columns = t.expand_columns(ACCOUNT, Some(&start), &steps, 10).unwrap();
+    assert_eq!(columns[3], ["c3", "c1", "c2"]);
+}
+
+#[test]
+fn reachable_refuses_more_starts_than_the_limit_however_few_pairs() {
+    // A chain a1 -> a2 -> a3: narrowed to a3, three starts give two pairs.
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", ["a1", "a2", "a3"]).unwrap();
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [("a1", "a2"), ("a2", "a3")])
+        .unwrap();
+    let t = b.build().unwrap();
+    let to_a3 = keys(&["a3"]);
+    let reach = |limit| {
+        t.reachable(
+            ACCOUNT,
+            None,
+            PARENT,
+            Direction::Out,
+            1,
+            None,
+            Some(&to_a3),
+            limit,
+        )
+    };
+    assert_eq!(
+        reach(2).unwrap_err(),
+        TopologyError::LimitExceeded { limit: 2 }
+    );
+    assert_eq!(reach(3).unwrap(), pairs(&[("a1", "a3"), ("a2", "a3")]));
+}
+
+#[test]
+fn classes_and_subclass_links_come_before_the_first_relationship() {
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", ["a1"]).unwrap();
+    b.add_class(PREMIUM, "account", ["a2"]).unwrap();
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [("a1", "a1")])
+        .unwrap();
+    assert!(matches!(
+        b.add_class(CONTACT, "contact", ["c1"]).unwrap_err(),
+        TopologyError::InvalidArgument(_)
+    ));
+    assert!(matches!(
+        b.add_subclass(PREMIUM, ACCOUNT).unwrap_err(),
+        TopologyError::InvalidArgument(_)
+    ));
+}
+
+#[test]
+fn pairs_streamed_past_compaction_count_as_if_added_at_once() {
+    // More distinct pairs than one compaction holds, streamed twice in
+    // batches, with a pair to a sibling class's member repeated in each.
+    let accounts: Vec<String> = (0..1100).map(|i| format!("a{i}")).collect();
+    let mut all: Vec<(&str, &str)> = Vec::new();
+    for s in &accounts {
+        for o in &accounts[..1000] {
+            all.push((s, o));
+        }
+    }
+    assert!(all.len() > crate::builder::COMPACT_AT);
+    let sibling = ("a0", "p0");
+    let build = |batches: &[&[(&str, &str)]]| {
+        let mut b = TopologyBuilder::new("h", "t").unwrap();
+        b.add_class(ACCOUNT, "account", accounts.iter().map(String::as_str))
+            .unwrap();
+        b.add_class(PREMIUM, "account", ["p0"]).unwrap();
+        b.add_relationship(PARENT, ACCOUNT, ACCOUNT, []).unwrap();
+        for batch in batches {
+            b.extend_relationship(PARENT, batch.iter().copied())
+                .unwrap();
+        }
+        b.build()
+            .unwrap()
+            .relationship_stats(PARENT)
+            .unwrap()
+            .clone()
+    };
+    let mut once = all.clone();
+    once.extend(all.iter().copied());
+    once.push(sibling);
+    once.push(sibling);
+    let whole = build(&[&once]);
+    let mut batches: Vec<&[(&str, &str)]> = all.chunks(100_000).collect();
+    batches.extend(all.chunks(100_000));
+    let repeat = [sibling];
+    batches.push(&repeat);
+    batches.push(&repeat);
+    let streamed = build(&batches);
+    assert_eq!(streamed, whole);
+    assert_eq!(
+        (
+            whole.edges,
+            whole.duplicates_dropped,
+            whole.dangling_dropped
+        ),
+        (all.len() as u64, all.len() as u64, 2)
+    );
+}

@@ -198,3 +198,18 @@ def test_expand_columns_is_expand_transposed(crm):
     assert crm.expand_columns(CONTACT, [], steps, limit=100) == [[], [], []]
     with pytest.raises(TopologyLimitExceeded):
         crm.expand_columns(CONTACT, None, steps[:1], limit=1)
+
+
+def test_a_key_repeated_by_fan_out_is_one_string(crm):
+    # a1 has two contacts, so a1 heads two paths: one str, not one per path.
+    columns = crm.expand_columns(ACCOUNT, ["a1"], [(CONTACTS, "in", None)], limit=10)
+    assert columns == [["a1", "a1"], ["c1", "c2"]]
+    assert columns[0][0] is columns[0][1]
+
+
+def test_a_class_after_the_first_relationship_raises():
+    b = TopologyBuilder("h", "t")
+    b.add_class(ACCOUNT, "account", ["a1"])
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [])
+    with pytest.raises(TopologyError, match="before the first relationship"):
+        b.add_class(CONTACT, "contact", ["c1"])

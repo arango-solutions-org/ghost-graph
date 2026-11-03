@@ -205,23 +205,32 @@ impl Topology {
 
     /// The ids of `keys` that are members of `class_iri`, in the order given,
     /// each once. A key that is not a member matches nothing, as in SPARQL.
-    /// `None` is every member of the class, in id order.
+    /// `None` is every member of the class, in id order. More than `limit`
+    /// starts is refused before any is collected, so a whole-class walk on a
+    /// large class costs nothing to refuse.
     fn resolve_start(
         &self,
         class_iri: &str,
         keys: Option<&[String]>,
+        limit: usize,
     ) -> Result<(&Class, Vec<u32>)> {
         let class = self.class(class_iri)?;
         let Some(keys) = keys else {
+            if class.members.len() > limit as u64 {
+                return Err(TopologyError::LimitExceeded { limit });
+            }
             return Ok((class, class.members.iter().collect()));
         };
         let space = self.space(&class.key_space);
         let mut seen = HashSet::new();
-        let ids = keys
+        let ids: Vec<u32> = keys
             .iter()
             .filter_map(|key| space.id(key))
             .filter(|&id| class.members.contains(id) && seen.insert(id))
             .collect();
+        if ids.len() > limit {
+            return Err(TopologyError::LimitExceeded { limit });
+        }
         Ok((class, ids))
     }
 
@@ -244,13 +253,15 @@ impl Topology {
         steps: &[Step],
         limit: usize,
     ) -> Result<Vec<Vec<String>>> {
-        let columns = self.expand_columns(start_class, start_keys, steps, limit)?;
+        let (columns, spaces) = self.walk(start_class, start_keys, steps, limit)?;
+        let spaces: Vec<&KeySpace> = spaces.iter().map(|space| self.space(space)).collect();
         let rows = columns.first().map_or(0, Vec::len);
         Ok((0..rows)
             .map(|row| {
                 columns
                     .iter()
-                    .map(|column| column[row].to_owned())
+                    .zip(&spaces)
+                    .map(|(column, space)| space.key(column[row]).to_owned())
                     .collect()
             })
             .collect())
@@ -258,9 +269,8 @@ impl Topology {
 
     /// [`Topology::expand`] as columns: one per position in the path, start
     /// first, each holding that position's key for every path in the same
-    /// order. Keys are borrowed from the topology, so a caller can hand them
-    /// on (to Python, say) without a copy per key and without a container per
-    /// path.
+    /// order. Keys are borrowed from the topology rather than copied, and
+    /// there is no container per path.
     pub fn expand_columns(
         &self,
         start_class: &str,
@@ -268,12 +278,31 @@ impl Topology {
         steps: &[Step],
         limit: usize,
     ) -> Result<Vec<Vec<&str>>> {
-        let (class, starts) = self.resolve_start(start_class, start_keys)?;
-        if starts.len() > limit {
-            return Err(TopologyError::LimitExceeded { limit });
-        }
+        let (columns, spaces) = self.walk(start_class, start_keys, steps, limit)?;
+        Ok(columns
+            .into_iter()
+            .zip(&spaces)
+            .map(|(column, space)| {
+                let space = self.space(space);
+                column.into_iter().map(|id| space.key(id)).collect()
+            })
+            .collect())
+    }
+
+    /// The walk behind [`Topology::expand`]: a column of ids per position in
+    /// the path, and the key space of each.
+    fn walk(
+        &self,
+        start_class: &str,
+        start_keys: Option<&[String]>,
+        steps: &[Step],
+        limit: usize,
+    ) -> Result<(Vec<Vec<u32>>, Vec<&str>)> {
+        let (class, starts) = self.resolve_start(start_class, start_keys, limit)?;
         let mut spaces: Vec<&str> = vec![&class.key_space];
-        let mut columns: Vec<Vec<u32>> = vec![starts];
+        // Per hop: the ids reached, and for each the path it extends (an index
+        // into the previous hop's ids). Columns are built once, at the end.
+        let mut hops: Vec<(Vec<usize>, Vec<u32>)> = Vec::with_capacity(steps.len());
 
         for (index, step) in steps.iter().enumerate() {
             let relationship = self.relationship(&step.relationship)?;
@@ -292,11 +321,11 @@ impl Topology {
             let end = self.landing_class(relationship, step)?;
             let lands = self.landing(end, step.target_keys.as_deref());
 
-            // Each new path extends the path at `origin` by `next`.
+            let last = hops.last().map_or(&starts, |(_, reached)| reached);
             let mut origin: Vec<usize> = Vec::new();
             let mut next: Vec<u32> = Vec::new();
-            for (path, &last) in columns[columns.len() - 1].iter().enumerate() {
-                for &neighbor in relationship.neighbors(last, step.direction) {
+            for (path, &at) in last.iter().enumerate() {
+                for &neighbor in relationship.neighbors(at, step.direction) {
                     if lands.contains(neighbor) {
                         if next.len() == limit {
                             return Err(TopologyError::LimitExceeded { limit });
@@ -306,21 +335,25 @@ impl Topology {
                     }
                 }
             }
-            for column in &mut columns {
-                *column = origin.iter().map(|&path| column[path]).collect();
-            }
-            columns.push(next);
+            hops.push((origin, next));
             spaces.push(&end.key_space);
         }
 
-        Ok(columns
-            .into_iter()
-            .zip(&spaces)
-            .map(|(column, space)| {
-                let space = self.space(space);
-                column.into_iter().map(|id| space.key(id)).collect()
-            })
-            .collect())
+        // Follow each path back from its last hop to its start.
+        let paths = hops
+            .last()
+            .map_or(starts.len(), |(_, reached)| reached.len());
+        let mut index: Vec<usize> = (0..paths).collect();
+        let mut columns: Vec<Vec<u32>> = Vec::with_capacity(hops.len() + 1);
+        for (origin, reached) in hops.iter().rev() {
+            columns.push(index.iter().map(|&i| reached[i]).collect());
+            for i in &mut index {
+                *i = origin[*i];
+            }
+        }
+        columns.push(index.iter().map(|&i| starts[i]).collect());
+        columns.reverse();
+        Ok((columns, spaces))
     }
 
     /// The class a hop lands in: the step's target class, which must share the
@@ -346,8 +379,10 @@ impl Topology {
     /// (`min_hops` 0) from each of `start_keys` (`None`: every member of
     /// `start_class`). Returns each (start, end) pair once, nearest first per
     /// start. `target_class` and `target_keys` narrow which ends are returned,
-    /// not which nodes the path may pass through. More than `limit` pairs is
-    /// refused.
+    /// not which nodes the path may pass through. More than `limit` pairs, or
+    /// more than `limit` starts, is refused: each start is a search of its own,
+    /// and the starts bound the work even when narrowed ends keep the pairs
+    /// few.
     #[allow(clippy::too_many_arguments)]
     pub fn reachable(
         &self,
@@ -375,7 +410,7 @@ impl Topology {
                 range_space: range_space.clone(),
             });
         }
-        let (class, starts) = self.resolve_start(start_class, start_keys)?;
+        let (class, starts) = self.resolve_start(start_class, start_keys, limit)?;
         if &class.key_space != domain_space {
             return Err(TopologyError::StepKeySpace {
                 step: 0,

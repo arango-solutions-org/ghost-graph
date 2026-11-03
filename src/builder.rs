@@ -5,6 +5,11 @@
 //! of its classes' members (ADR-0011 D5: members are read on their own). An edge
 //! whose end is not a member of the relationship's domain or range — a foreign
 //! key that points at nothing — is dropped and counted, never invented as a node.
+//!
+//! The order is enforced: the first relationship seals class membership
+//! (subclass closure included), and a class or subclass link after it is
+//! refused. So each batch of pairs is checked against the members it will be
+//! built with, whenever it arrives.
 
 use std::collections::{HashMap, HashSet};
 
@@ -15,13 +20,33 @@ use crate::error::{Result, TopologyError};
 use crate::keyspace::KeySpace;
 use crate::topology::{Class, Relationship, RelationshipStats, Topology};
 
+/// Pairs held before a relationship's first compaction, and the least it
+/// compacts at after that. Compacting sorts every pair held, so it waits until
+/// the pairs have doubled: the total cost stays that of one sort.
+pub(crate) const COMPACT_AT: usize = 1 << 20;
+
 #[derive(Debug)]
 struct PendingRelationship {
     domain: String,
     range: String,
+    /// Pairs with both ends members; the first `compacted` are sorted and
+    /// distinct, the rest as they arrived.
     pairs: Vec<(u32, u32)>,
-    /// Pairs with a key no class in the end's key space has as a member.
-    unknown: u64,
+    compacted: usize,
+    /// Pairs with an end that is not a member of the domain or range.
+    dangling: u64,
+    /// Pairs already held, dropped by compaction.
+    duplicates: u64,
+}
+
+impl PendingRelationship {
+    fn compact(&mut self) {
+        let before = self.pairs.len();
+        self.pairs.sort_unstable();
+        self.pairs.dedup();
+        self.duplicates += (before - self.pairs.len()) as u64;
+        self.compacted = self.pairs.len();
+    }
 }
 
 #[derive(Debug)]
@@ -32,6 +57,8 @@ pub struct TopologyBuilder {
     classes: HashMap<String, Class>,
     subclass_of: Vec<(String, String)>,
     relationships: HashMap<String, PendingRelationship>,
+    /// Set by the first relationship: membership is final from then on.
+    sealed: bool,
 }
 
 fn require(name: &str, value: &str) -> Result<()> {
@@ -56,6 +83,7 @@ impl TopologyBuilder {
             classes: HashMap::new(),
             subclass_of: Vec::new(),
             relationships: HashMap::new(),
+            sealed: false,
         })
     }
 
@@ -69,6 +97,7 @@ impl TopologyBuilder {
     ) -> Result<()> {
         require("class IRI", iri)?;
         require("key space", key_space)?;
+        self.require_unsealed("a class")?;
         if self.classes.contains_key(iri) {
             return Err(TopologyError::DuplicateClass(iri.to_owned()));
         }
@@ -95,6 +124,7 @@ impl TopologyBuilder {
     /// Record `subclass rdfs:subClassOf superclass`. At build, a superclass's
     /// members become the union of its own and all its subclasses'.
     pub fn add_subclass(&mut self, subclass: &str, superclass: &str) -> Result<()> {
+        self.require_unsealed("a subclass link")?;
         let sub = self.class(subclass)?;
         let sup = self.class(superclass)?;
         if sub.key_space != sup.key_space {
@@ -125,13 +155,16 @@ impl TopologyBuilder {
         }
         self.class(domain)?;
         self.class(range)?;
+        self.seal()?;
         self.relationships.insert(
             iri.to_owned(),
             PendingRelationship {
                 domain: domain.to_owned(),
                 range: range.to_owned(),
                 pairs: Vec::new(),
-                unknown: 0,
+                compacted: 0,
+                dangling: 0,
+                duplicates: 0,
             },
         );
         self.extend_relationship(iri, pairs)
@@ -140,7 +173,8 @@ impl TopologyBuilder {
     /// Append (subject key, object key) pairs to a relationship already
     /// registered, so its edges can be read and added in batches without the
     /// caller holding them all. Pairs repeated across batches, and pairs that
-    /// dangle, are dropped and counted at build as if added at once.
+    /// dangle, are dropped and counted exactly as if added at once; the
+    /// builder holds about the distinct pairs, not every pair streamed.
     pub fn extend_relationship<'a>(
         &mut self,
         iri: &str,
@@ -150,14 +184,57 @@ impl TopologyBuilder {
             .relationships
             .get_mut(iri)
             .ok_or_else(|| TopologyError::UnknownRelationship(iri.to_owned()))?;
-        let domain_space = &self.key_spaces[&self.classes[&pending.domain].key_space];
-        let range_space = &self.key_spaces[&self.classes[&pending.range].key_space];
+        let domain = &self.classes[&pending.domain];
+        let range = &self.classes[&pending.range];
+        let domain_space = &self.key_spaces[&domain.key_space];
+        let range_space = &self.key_spaces[&range.key_space];
         for (subject, object) in pairs {
+            // A key can be in the end's key space yet not a member of the end
+            // class (it belongs to a sibling class): that edge dangles too.
             match (domain_space.id(subject), range_space.id(object)) {
-                (Some(s), Some(o)) => pending.pairs.push((s, o)),
-                _ => pending.unknown += 1,
+                (Some(s), Some(o)) if domain.members.contains(s) && range.members.contains(o) => {
+                    pending.pairs.push((s, o));
+                }
+                _ => pending.dangling += 1,
             }
         }
+        if pending.pairs.len() >= COMPACT_AT.max(2 * pending.compacted) {
+            pending.compact();
+        }
+        Ok(())
+    }
+
+    fn require_unsealed(&self, what: &str) -> Result<()> {
+        if self.sealed {
+            return Err(TopologyError::InvalidArgument(format!(
+                "{what} must be added before the first relationship"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Make membership final: each class's direct members join every
+    /// ancestor's. Runs once, at the first relationship or at build.
+    fn seal(&mut self) -> Result<()> {
+        if self.sealed {
+            return Ok(());
+        }
+        let mut parents: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (sub, sup) in &self.subclass_of {
+            parents.entry(sub.as_str()).or_default().push(sup.as_str());
+        }
+        let mut additions: Vec<(String, RoaringBitmap)> = Vec::new();
+        for (iri, class) in &self.classes {
+            for ancestor in self.ancestors(iri, &parents)? {
+                additions.push((ancestor, class.members.clone()));
+            }
+        }
+        for (ancestor, members) in additions {
+            if let Some(class) = self.classes.get_mut(&ancestor) {
+                class.members |= members;
+            }
+        }
+        self.sealed = true;
         Ok(())
     }
 
@@ -196,40 +273,14 @@ impl TopologyBuilder {
     }
 
     pub fn build(mut self) -> Result<Topology> {
-        // 1. Subclass closure: each class's direct members join every ancestor.
-        let mut parents: HashMap<&str, Vec<&str>> = HashMap::new();
-        for (sub, sup) in &self.subclass_of {
-            parents.entry(sub.as_str()).or_default().push(sup.as_str());
-        }
-        let mut additions: Vec<(String, RoaringBitmap)> = Vec::new();
-        for (iri, class) in &self.classes {
-            for ancestor in self.ancestors(iri, &parents)? {
-                additions.push((ancestor, class.members.clone()));
-            }
-        }
-        for (ancestor, members) in additions {
-            if let Some(class) = self.classes.get_mut(&ancestor) {
-                class.members |= members;
-            }
-        }
+        // 1. Subclass closure, if no relationship has sealed membership yet.
+        self.seal()?;
 
-        // 2. Relationships: drop dangling and repeated pairs, then build the CSR.
+        // 2. Relationships: the last repeated pairs go, then the CSR is built.
         let mut relationships = HashMap::new();
-        for (iri, pending) in std::mem::take(&mut self.relationships) {
-            let domain = &self.classes[&pending.domain].members;
-            let range = &self.classes[&pending.range].members;
-            let resolved = pending.pairs.len() as u64;
-            // A key can be in the end's key space yet not a member of the end
-            // class (it belongs to a sibling class): that edge dangles too.
-            let mut pairs: Vec<(u32, u32)> = pending
-                .pairs
-                .into_iter()
-                .filter(|&(s, o)| domain.contains(s) && range.contains(o))
-                .collect();
-            let kept_before_dedup = pairs.len() as u64;
-            let dangling = pending.unknown + (resolved - kept_before_dedup);
-            pairs.sort_unstable();
-            pairs.dedup();
+        for (iri, mut pending) in std::mem::take(&mut self.relationships) {
+            pending.compact();
+            let pairs = pending.pairs;
             let edges = pairs.len() as u64;
             // `Sorted`, never `Deduplicated`: that layout also removes (u, u),
             // which between two key spaces joins two different entities.
@@ -252,8 +303,8 @@ impl TopologyBuilder {
                     graph,
                     stats: RelationshipStats {
                         edges,
-                        dangling_dropped: dangling,
-                        duplicates_dropped: kept_before_dedup - edges,
+                        dangling_dropped: pending.dangling,
+                        duplicates_dropped: pending.duplicates,
                         // offsets (n + 1) and targets (m), out and in, u32 each.
                         approx_bytes: 2 * 4 * (nodes + 1 + edges),
                     },
