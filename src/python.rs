@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::{PyList, PyString};
 
+use crate::keyspace::KeySpace;
 use crate::{Direction, Step, Topology, TopologyBuilder};
 
 create_exception!(_core, TopologyError, PyValueError);
@@ -26,7 +28,10 @@ fn raise(err: crate::TopologyError) -> PyErr {
 }
 
 /// Build a topology: `add_class` for every class first, then `add_subclass`,
-/// then `add_relationship`, then `build()` once.
+/// then `add_relationship` (and `extend_relationship` for later batches of its
+/// pairs), then `build()` once. A class or subclass link after the first
+/// relationship is refused. Each call releases the GIL while it interns,
+/// resolves or sorts.
 #[pyclass(name = "TopologyBuilder", module = "ghost_graph._core")]
 struct PyTopologyBuilder {
     inner: Option<TopologyBuilder>,
@@ -49,9 +54,15 @@ impl PyTopologyBuilder {
         })
     }
 
-    fn add_class(&mut self, iri: &str, key_space: &str, keys: Vec<String>) -> PyResult<()> {
-        self.builder()?
-            .add_class(iri, key_space, keys.iter().map(String::as_str))
+    fn add_class(
+        &mut self,
+        py: Python<'_>,
+        iri: &str,
+        key_space: &str,
+        keys: Vec<String>,
+    ) -> PyResult<()> {
+        let builder = self.builder()?;
+        py.detach(|| builder.add_class(iri, key_space, keys.iter().map(String::as_str)))
             .map_err(raise)
     }
 
@@ -63,19 +74,35 @@ impl PyTopologyBuilder {
 
     fn add_relationship(
         &mut self,
+        py: Python<'_>,
         iri: &str,
         domain: &str,
         range: &str,
         pairs: Vec<(String, String)>,
     ) -> PyResult<()> {
-        self.builder()?
-            .add_relationship(
+        let builder = self.builder()?;
+        py.detach(|| {
+            builder.add_relationship(
                 iri,
                 domain,
                 range,
                 pairs.iter().map(|(s, o)| (s.as_str(), o.as_str())),
             )
-            .map_err(raise)
+        })
+        .map_err(raise)
+    }
+
+    fn extend_relationship(
+        &mut self,
+        py: Python<'_>,
+        iri: &str,
+        pairs: Vec<(String, String)>,
+    ) -> PyResult<()> {
+        let builder = self.builder()?;
+        py.detach(|| {
+            builder.extend_relationship(iri, pairs.iter().map(|(s, o)| (s.as_str(), o.as_str())))
+        })
+        .map_err(raise)
     }
 
     fn build(&mut self, py: Python<'_>) -> PyResult<PyTopology> {
@@ -86,6 +113,59 @@ impl PyTopologyBuilder {
         let topology = py.detach(move || builder.build()).map_err(raise)?;
         Ok(PyTopology { inner: topology })
     }
+}
+
+/// One hop as Python spells it: `(relationship, direction, target_class)`,
+/// with the keys the hop may land on as an optional fourth element.
+#[derive(FromPyObject)]
+enum PyStep {
+    Narrowed(String, String, Option<String>, Option<Vec<String>>),
+    Plain(String, String, Option<String>),
+}
+
+impl PyStep {
+    fn into_step(self) -> crate::Result<Step> {
+        let (relationship, direction, target_class, target_keys) = match self {
+            Self::Narrowed(r, d, c, k) => (r, d, c, k),
+            Self::Plain(r, d, c) => (r, d, c, None),
+        };
+        Ok(Step {
+            relationship,
+            direction: Direction::parse(&direction)?,
+            target_class,
+            target_keys,
+        })
+    }
+}
+
+fn into_steps(steps: Vec<PyStep>) -> PyResult<Vec<Step>> {
+    steps
+        .into_iter()
+        .map(PyStep::into_step)
+        .collect::<crate::Result<Vec<Step>>>()
+        .map_err(raise)
+}
+
+/// A column of ids as a Python list of their keys. Paths that share a prefix
+/// are adjacent, so a key repeated by fan-out comes in runs; a run shares one
+/// string. The column's keys are gathered first, in one tight loop, which is
+/// faster than looking each up between string allocations; only one column's
+/// are held at a time.
+fn key_list<'py>(
+    py: Python<'py>,
+    column: &[u32],
+    space: &KeySpace,
+) -> PyResult<Bound<'py, PyList>> {
+    let keys: Vec<&str> = column.iter().map(|&id| space.key(id)).collect();
+    let mut items: Vec<Bound<'py, PyString>> = Vec::with_capacity(column.len());
+    for (index, key) in keys.into_iter().enumerate() {
+        let item = match items.last() {
+            Some(previous) if column[index - 1] == column[index] => previous.clone(),
+            _ => PyString::new(py, key),
+        };
+        items.push(item);
+    }
+    PyList::new(py, items)
 }
 
 /// A built topology. Immutable: rebuild to change it.
@@ -141,46 +221,67 @@ impl PyTopology {
         ]))
     }
 
-    /// A chain of fixed hops. `steps` is a list of
-    /// `(relationship_iri, "out" | "in", target_class_iri | None)`. Returns one
-    /// tuple per path: the start key, then the key reached at each hop.
+    /// A chain of fixed hops from `start_keys` (`None`: every member of
+    /// `start_class`). `steps` is a list of
+    /// `(relationship_iri, "out" | "in", target_class_iri | None)`, each
+    /// optionally with a fourth element, the keys the hop may land on. Returns
+    /// one list per path: the start key, then the key reached at each hop.
     fn expand(
         &self,
         py: Python<'_>,
         start_class: &str,
-        start_keys: Vec<String>,
-        steps: Vec<(String, String, Option<String>)>,
+        start_keys: Option<Vec<String>>,
+        steps: Vec<PyStep>,
         limit: usize,
     ) -> PyResult<Vec<Vec<String>>> {
-        let steps = steps
-            .into_iter()
-            .map(|(relationship, direction, target_class)| {
-                Ok(Step {
-                    relationship,
-                    direction: Direction::parse(&direction)?,
-                    target_class,
-                })
-            })
-            .collect::<crate::Result<Vec<Step>>>()
-            .map_err(raise)?;
+        let steps = into_steps(steps)?;
         let topology = &self.inner;
-        py.detach(|| topology.expand(start_class, &start_keys, &steps, limit))
+        py.detach(|| topology.expand(start_class, start_keys.as_deref(), &steps, limit))
             .map_err(raise)
     }
 
+    /// `expand` as columns: one list of keys per position in the path, start
+    /// first, every list in path order. No list per path, which is most of
+    /// what a wide result costs in Python, and a key repeated down a column by
+    /// fan-out is one string, not one per path.
+    fn expand_columns<'py>(
+        &self,
+        py: Python<'py>,
+        start_class: &str,
+        start_keys: Option<Vec<String>>,
+        steps: Vec<PyStep>,
+        limit: usize,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let steps = into_steps(steps)?;
+        let topology = &self.inner;
+        let (columns, spaces) = py
+            .detach(|| topology.walk(start_class, start_keys.as_deref(), &steps, limit))
+            .map_err(raise)?;
+        let lists = columns
+            .iter()
+            .zip(&spaces)
+            .map(|(column, space)| key_list(py, column, topology.space(space)))
+            .collect::<PyResult<Vec<_>>>()?;
+        PyList::new(py, lists)
+    }
+
     /// The property path `relationship+` (`min_hops=1`) or `relationship*`
-    /// (`min_hops=0`), as distinct `(start, end)` pairs.
-    #[pyo3(signature = (start_class, start_keys, relationship, *, direction = "out", min_hops = 1, target_class = None, limit))]
+    /// (`min_hops=0`) from `start_keys` (`None`: every member of
+    /// `start_class`), as distinct `(start, end)` pairs. `target_class` and
+    /// `target_keys` narrow which ends are returned. More than `limit` pairs,
+    /// or more than `limit` starts, raises `TopologyLimitExceeded`.
+    #[pyo3(signature = (start_class, start_keys, relationship, *, direction = "out", min_hops = 1, target_class = None, target_keys = None, limit))]
     #[allow(clippy::too_many_arguments)]
     fn reachable(
         &self,
         py: Python<'_>,
         start_class: &str,
-        start_keys: Vec<String>,
+        start_keys: Option<Vec<String>>,
         relationship: &str,
         direction: &str,
         min_hops: u8,
         target_class: Option<&str>,
+        target_keys: Option<Vec<String>>,
         limit: usize,
     ) -> PyResult<Vec<(String, String)>> {
         let direction = Direction::parse(direction).map_err(raise)?;
@@ -188,11 +289,12 @@ impl PyTopology {
         py.detach(|| {
             topology.reachable(
                 start_class,
-                &start_keys,
+                start_keys.as_deref(),
                 relationship,
                 direction,
                 min_hops,
                 target_class,
+                target_keys.as_deref(),
                 limit,
             )
         })
@@ -213,6 +315,8 @@ impl PyTopology {
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTopologyBuilder>()?;
     m.add_class::<PyTopology>()?;
+    // A debug build walks many times slower: a benchmark must be able to tell.
+    m.add("DEBUG_BUILD", cfg!(debug_assertions))?;
     m.add("TopologyError", m.py().get_type::<TopologyError>())?;
     m.add(
         "TopologyLimitExceeded",

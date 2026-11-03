@@ -69,6 +69,32 @@ def test_reachable_plus_and_star(crm):
     ) == [("a1", "a3")]
 
 
+def test_none_starts_from_every_member(crm):
+    assert crm.expand(ACCOUNT, None, [], 100) == [["a1"], ["a2"], ["a3"]]
+    assert crm.expand(CONTACT, [], [(CONTACTS, "out", None)], 100) == []
+    assert crm.reachable(PREMIUM, None, PARENT, limit=100) == [
+        ("a3", "a1"), ("a3", "a2"), ("a3", "a3"),
+    ]
+
+
+def test_target_keys_narrow_where_a_walk_lands(crm):
+    assert crm.expand(CONTACT, None, [(CONTACTS, "out", None, ["a3"])], 100) == [["c3", "a3"]]
+    # A four-tuple with None is the same as a three-tuple; both mix in one walk.
+    assert crm.expand(
+        CONTACT, ["c1"], [(CONTACTS, "out", None, None), (PARENT, "out", None)], 100
+    ) == [["c1", "a1", "a2"]]
+    assert crm.reachable(ACCOUNT, ["a1"], PARENT, target_keys=["a3"], limit=100) == [("a1", "a3")]
+
+
+def test_a_bare_string_is_not_a_list_of_keys(crm):
+    with pytest.raises(TypeError):
+        crm.expand(ACCOUNT, "a1", [], 100)
+    with pytest.raises(TypeError):
+        crm.expand(CONTACT, None, [(CONTACTS, "out", None, "a3")], 100)
+    with pytest.raises(TypeError):
+        crm.reachable(ACCOUNT, ["a1"], PARENT, target_keys="a3", limit=100)
+
+
 def test_stats_count_dangling_and_duplicates(crm):
     stats = crm.relationship_stats(CONTACTS)
     assert stats["edges"] == 3
@@ -134,3 +160,83 @@ def test_walks_run_concurrently_from_threads(crm):
         t.join()
     assert len(results) == 8
     assert all(r == results[0] for r in results)
+
+
+def test_a_relationship_can_be_added_in_batches():
+    b = TopologyBuilder("sha256:abc", "2026-10-29T00:00:00Z")
+    b.add_class(ACCOUNT, "account", ["a1", "a2", "a3"])
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [("a1", "a2")])
+    b.extend_relationship(PARENT, [("a1", "a2"), ("a2", "a3"), ("a3", "gone")])
+    t = b.build()
+    stats = t.relationship_stats(PARENT)
+    assert (stats["edges"], stats["dangling_dropped"], stats["duplicates_dropped"]) == (2, 1, 1)
+    assert t.expand(ACCOUNT, None, [(PARENT, "out", None)], limit=10) == [
+        ["a1", "a2"],
+        ["a2", "a3"],
+    ]
+
+
+def test_extending_a_relationship_never_added_raises():
+    b = TopologyBuilder("sha256:abc", "2026-10-29T00:00:00Z")
+    b.add_class(ACCOUNT, "account", ["a1"])
+    with pytest.raises(TopologyError, match="not registered"):
+        b.extend_relationship(PARENT, [("a1", "a1")])
+
+
+def test_the_build_profile_is_visible():
+    import ghost_graph
+
+    assert isinstance(ghost_graph.DEBUG_BUILD, bool)
+
+
+def test_expand_columns_is_expand_transposed(crm):
+    steps = [(CONTACTS, "out", None), (PARENT, "out", None)]
+    rows = crm.expand(CONTACT, None, steps, limit=100)
+    columns = crm.expand_columns(CONTACT, None, steps, limit=100)
+    assert len(columns) == 3
+    assert [list(row) for row in zip(*columns)] == rows
+    assert crm.expand_columns(CONTACT, [], steps, limit=100) == [[], [], []]
+    with pytest.raises(TopologyLimitExceeded):
+        crm.expand_columns(CONTACT, None, steps[:1], limit=1)
+
+
+def test_a_key_repeated_by_fan_out_is_one_string(crm):
+    # a1 has two contacts, so a1 heads two paths: one str, not one per path.
+    columns = crm.expand_columns(ACCOUNT, ["a1"], [(CONTACTS, "in", None)], limit=10)
+    assert columns == [["a1", "a1"], ["c1", "c2"]]
+    assert columns[0][0] is columns[0][1]
+
+
+def test_a_class_after_the_first_relationship_raises():
+    b = TopologyBuilder("h", "t")
+    b.add_class(ACCOUNT, "account", ["a1"])
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [])
+    with pytest.raises(TopologyError, match="before the first relationship"):
+        b.add_class(CONTACT, "contact", ["c1"])
+
+
+def test_streaming_pairs_lets_other_threads_run():
+    # extend_relationship releases the GIL: a Python thread keeps counting
+    # while a large batch is resolved and compacted.
+    keys = [f"a{i}" for i in range(1500)]
+    pairs = [(s, o) for s in keys for o in keys[:1000]]
+    b = TopologyBuilder("h", "t")
+    b.add_class(ACCOUNT, "account", keys)
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [])
+    ticks = 0
+    done = threading.Event()
+
+    def count():
+        nonlocal ticks
+        while not done.is_set():
+            ticks += 1
+
+    counter = threading.Thread(target=count)
+    counter.start()
+    before = ticks
+    b.extend_relationship(PARENT, pairs)
+    during = ticks - before
+    done.set()
+    counter.join()
+    assert during > 0
+    assert b.build().relationship_stats(PARENT)["edges"] == len(pairs)

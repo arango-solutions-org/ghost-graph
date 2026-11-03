@@ -2,6 +2,8 @@
 
 from collections.abc import Sequence
 
+DEBUG_BUILD: bool
+
 class TopologyError(ValueError): ...
 class TopologyLimitExceeded(TopologyError): ...
 
@@ -12,6 +14,7 @@ class TopologyBuilder:
     def add_relationship(
         self, iri: str, domain: str, range: str, pairs: Sequence[tuple[str, str]]
     ) -> None: ...
+    def extend_relationship(self, iri: str, pairs: Sequence[tuple[str, str]]) -> None: ...
     def build(self) -> Topology: ...
 
 class Topology:
@@ -28,18 +31,30 @@ class Topology:
     def expand(
         self,
         start_class: str,
-        start_keys: Sequence[str],
-        steps: Sequence[tuple[str, str, str | None]],
+        start_keys: Sequence[str] | None,
+        steps: Sequence[
+            tuple[str, str, str | None] | tuple[str, str, str | None, Sequence[str] | None]
+        ],
+        limit: int,
+    ) -> list[list[str]]: ...
+    def expand_columns(
+        self,
+        start_class: str,
+        start_keys: Sequence[str] | None,
+        steps: Sequence[
+            tuple[str, str, str | None] | tuple[str, str, str | None, Sequence[str] | None]
+        ],
         limit: int,
     ) -> list[list[str]]: ...
     def reachable(
         self,
         start_class: str,
-        start_keys: Sequence[str],
+        start_keys: Sequence[str] | None,
         relationship: str,
         *,
         direction: str = "out",
         min_hops: int = 1,
         target_class: str | None = None,
+        target_keys: Sequence[str] | None = None,
         limit: int,
     ) -> list[tuple[str, str]]: ...

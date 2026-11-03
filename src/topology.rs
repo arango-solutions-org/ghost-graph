@@ -8,6 +8,7 @@
 //! - [`Topology::reachable`] is a property path `:p+` or `:p*`, with set
 //!   semantics: each (start, end) pair once, however many paths join them.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use graph_builder::prelude::*;
@@ -68,12 +69,19 @@ impl Direction {
 
 /// One hop of [`Topology::expand`]. `target_class` narrows where the hop may
 /// land (a subclass of the relationship's end class); `None` means the end
-/// class itself.
+/// class itself. `target_keys` narrows it further to those keys — a filter
+/// resolved at the owning source (ADR-0011 D7); `None` means no such filter.
 #[derive(Clone, Debug)]
 pub struct Step {
     pub relationship: String,
     pub direction: Direction,
     pub target_class: Option<String>,
+    pub target_keys: Option<Vec<String>>,
+}
+
+/// The ids of `keys` in `space`. A key the space does not hold matches nothing.
+fn ids(space: &KeySpace, keys: &[String]) -> RoaringBitmap {
+    keys.iter().filter_map(|key| space.id(key)).collect()
 }
 
 // `DirectedCsrGraph` has no `Debug`; show what was built instead.
@@ -190,42 +198,111 @@ impl Topology {
             .ok_or_else(|| TopologyError::UnknownRelationship(iri.to_owned()))
     }
 
-    fn space(&self, name: &str) -> &KeySpace {
+    pub(crate) fn space(&self, name: &str) -> &KeySpace {
         // Every class names a key space the builder created with it.
         &self.key_spaces[name]
     }
 
     /// The ids of `keys` that are members of `class_iri`, in the order given,
     /// each once. A key that is not a member matches nothing, as in SPARQL.
-    fn resolve_start(&self, class_iri: &str, keys: &[String]) -> Result<(&Class, Vec<u32>)> {
-        let class = self.class(class_iri)?;
+    /// `None` is every member of the class, in id order. More than `limit`
+    /// starts is refused before any is collected, so a whole-class walk on a
+    /// large class costs nothing to refuse. Called once the rest of the walk
+    /// is known to be well formed, so a malformed walk is refused for what is
+    /// wrong with it, not for its size.
+    fn resolve_start(
+        &self,
+        class: &Class,
+        keys: Option<&[String]>,
+        limit: usize,
+    ) -> Result<Vec<u32>> {
+        let Some(keys) = keys else {
+            if class.members.len() > limit as u64 {
+                return Err(TopologyError::LimitExceeded { limit });
+            }
+            return Ok(class.members.iter().collect());
+        };
         let space = self.space(&class.key_space);
         let mut seen = HashSet::new();
-        let ids = keys
+        let ids: Vec<u32> = keys
             .iter()
             .filter_map(|key| space.id(key))
             .filter(|&id| class.members.contains(id) && seen.insert(id))
             .collect();
-        Ok((class, ids))
+        if ids.len() > limit {
+            return Err(TopologyError::LimitExceeded { limit });
+        }
+        Ok(ids)
     }
 
-    /// A chain of fixed hops from `start_keys` of `start_class`. Returns one row
-    /// per path: the start key, then the key reached at each hop. More than
-    /// `limit` rows at any hop is refused, never truncated.
+    /// Where a hop may land: `class`'s members, narrowed to `keys` when given.
+    fn landing<'a>(&self, class: &'a Class, keys: Option<&[String]>) -> Cow<'a, RoaringBitmap> {
+        match keys {
+            None => Cow::Borrowed(&class.members),
+            Some(keys) => Cow::Owned(ids(self.space(&class.key_space), keys) & &class.members),
+        }
+    }
+
+    /// A chain of fixed hops from `start_keys` of `start_class` (`None`: every
+    /// member). Returns one row per path: the start key, then the key reached
+    /// at each hop. More than `limit` rows at any hop, the start included, is
+    /// refused, never truncated. The limit bounds the paths a walk holds; a
+    /// hop still reads every neighbour of the paths it extends, landing or not.
     pub fn expand(
         &self,
         start_class: &str,
-        start_keys: &[String],
+        start_keys: Option<&[String]>,
         steps: &[Step],
         limit: usize,
     ) -> Result<Vec<Vec<String>>> {
-        let (class, starts) = self.resolve_start(start_class, start_keys)?;
-        if starts.len() > limit {
-            return Err(TopologyError::LimitExceeded { limit });
-        }
-        let mut spaces: Vec<&str> = vec![&class.key_space];
-        let mut rows: Vec<Vec<u32>> = starts.into_iter().map(|id| vec![id]).collect();
+        let (columns, spaces) = self.walk(start_class, start_keys, steps, limit)?;
+        let spaces: Vec<&KeySpace> = spaces.iter().map(|space| self.space(space)).collect();
+        let rows = columns.first().map_or(0, Vec::len);
+        Ok((0..rows)
+            .map(|row| {
+                columns
+                    .iter()
+                    .zip(&spaces)
+                    .map(|(column, space)| space.key(column[row]).to_owned())
+                    .collect()
+            })
+            .collect())
+    }
 
+    /// [`Topology::expand`] as columns: one per position in the path, start
+    /// first, each holding that position's key for every path in the same
+    /// order. Keys are borrowed from the topology rather than copied, and
+    /// there is no container per path.
+    pub fn expand_columns(
+        &self,
+        start_class: &str,
+        start_keys: Option<&[String]>,
+        steps: &[Step],
+        limit: usize,
+    ) -> Result<Vec<Vec<&str>>> {
+        let (columns, spaces) = self.walk(start_class, start_keys, steps, limit)?;
+        Ok(columns
+            .into_iter()
+            .zip(&spaces)
+            .map(|(column, space)| {
+                let space = self.space(space);
+                column.into_iter().map(|id| space.key(id)).collect()
+            })
+            .collect())
+    }
+
+    /// The walk behind [`Topology::expand`]: a column of ids per position in
+    /// the path, and the key space of each.
+    pub(crate) fn walk(
+        &self,
+        start_class: &str,
+        start_keys: Option<&[String]>,
+        steps: &[Step],
+        limit: usize,
+    ) -> Result<(Vec<Vec<u32>>, Vec<&str>)> {
+        let class = self.class(start_class)?;
+        let mut spaces: Vec<&str> = vec![&class.key_space];
+        let mut hops_to_take = Vec::with_capacity(steps.len());
         for (index, step) in steps.iter().enumerate() {
             let relationship = self.relationship(&step.relationship)?;
             let at = spaces[spaces.len() - 1];
@@ -241,35 +318,51 @@ impl Topology {
                 });
             }
             let end = self.landing_class(relationship, step)?;
+            hops_to_take.push((
+                relationship,
+                step.direction,
+                self.landing(end, step.target_keys.as_deref()),
+            ));
+            spaces.push(&end.key_space);
+        }
+        let starts = self.resolve_start(class, start_keys, limit)?;
 
-            let mut next = Vec::new();
-            for row in &rows {
-                let last = row[row.len() - 1];
-                for &neighbor in relationship.neighbors(last, step.direction) {
-                    if end.members.contains(neighbor) {
+        // Per hop: the ids reached, and for each the path it extends (an index
+        // into the previous hop's ids). Columns are built once, at the end.
+        let mut hops: Vec<(Vec<usize>, Vec<u32>)> = Vec::with_capacity(steps.len());
+        for (relationship, direction, lands) in &hops_to_take {
+            let last = hops.last().map_or(&starts, |(_, reached)| reached);
+            let mut origin: Vec<usize> = Vec::new();
+            let mut next: Vec<u32> = Vec::new();
+            for (path, &at) in last.iter().enumerate() {
+                for &neighbor in relationship.neighbors(at, *direction) {
+                    if lands.contains(neighbor) {
                         if next.len() == limit {
                             return Err(TopologyError::LimitExceeded { limit });
                         }
-                        let mut extended = Vec::with_capacity(row.len() + 1);
-                        extended.extend_from_slice(row);
-                        extended.push(neighbor);
-                        next.push(extended);
+                        origin.push(path);
+                        next.push(neighbor);
                     }
                 }
             }
-            rows = next;
-            spaces.push(&end.key_space);
+            hops.push((origin, next));
         }
 
-        Ok(rows
-            .into_iter()
-            .map(|row| {
-                row.into_iter()
-                    .zip(&spaces)
-                    .map(|(id, space)| self.space(space).key(id).to_owned())
-                    .collect()
-            })
-            .collect())
+        // Follow each path back from its last hop to its start.
+        let paths = hops
+            .last()
+            .map_or(starts.len(), |(_, reached)| reached.len());
+        let mut index: Vec<usize> = (0..paths).collect();
+        let mut columns: Vec<Vec<u32>> = Vec::with_capacity(hops.len() + 1);
+        for (origin, reached) in hops.iter().rev() {
+            columns.push(index.iter().map(|&i| reached[i]).collect());
+            for i in &mut index {
+                *i = origin[*i];
+            }
+        }
+        columns.push(index.iter().map(|&i| starts[i]).collect());
+        columns.reverse();
+        Ok((columns, spaces))
     }
 
     /// The class a hop lands in: the step's target class, which must share the
@@ -292,17 +385,23 @@ impl Topology {
     }
 
     /// The property path `relationship+` (`min_hops` 1) or `relationship*`
-    /// (`min_hops` 0) from each of `start_keys`. Returns each (start, end) pair
-    /// once, nearest first per start. More than `limit` pairs is refused.
+    /// (`min_hops` 0) from each of `start_keys` (`None`: every member of
+    /// `start_class`). Returns each (start, end) pair once, nearest first per
+    /// start. `target_class` and `target_keys` narrow which ends are returned,
+    /// not which nodes the path may pass through. More than `limit` pairs, or
+    /// more than `limit` starts, is refused, as `expand` counts its starts.
+    /// Each start is a search of its own over what it reaches, so the limit
+    /// caps the number of searches, not the nodes each one visits.
     #[allow(clippy::too_many_arguments)]
     pub fn reachable(
         &self,
         start_class: &str,
-        start_keys: &[String],
+        start_keys: Option<&[String]>,
         relationship_iri: &str,
         direction: Direction,
         min_hops: u8,
         target_class: Option<&str>,
+        target_keys: Option<&[String]>,
         limit: usize,
     ) -> Result<Vec<(String, String)>> {
         if min_hops > 1 {
@@ -320,7 +419,7 @@ impl Topology {
                 range_space: range_space.clone(),
             });
         }
-        let (class, starts) = self.resolve_start(start_class, start_keys)?;
+        let class = self.class(start_class)?;
         if &class.key_space != domain_space {
             return Err(TopologyError::StepKeySpace {
                 step: 0,
@@ -341,8 +440,16 @@ impl Topology {
             }
             None => None,
         };
+        let starts = self.resolve_start(class, start_keys, limit)?;
         let space = self.space(domain_space);
-        let lands = |id: u32| target.is_none_or(|t| t.members.contains(id));
+        let landing = match (target, target_keys) {
+            (Some(target), keys) => Some(self.landing(target, keys)),
+            // No class to narrow by: the start of a `*` path need not be a
+            // member of the relationship's end class.
+            (None, Some(keys)) => Some(Cow::Owned(ids(space, keys))),
+            (None, None) => None,
+        };
+        let lands = |id: u32| landing.as_ref().is_none_or(|l| l.contains(id));
 
         let mut pairs = Vec::new();
         let mut emit = |start: u32, end: u32| -> Result<()> {

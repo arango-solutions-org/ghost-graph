@@ -39,7 +39,25 @@ b.add_class("urn:c#Contact", "contact", ["c1"])
 b.add_relationship("urn:c#contactsToAccounts", "urn:c#Contact", "urn:c#Account", [("c1", "a1")])
 t = b.build()
 t.expand("urn:c#Contact", ["c1"], [("urn:c#contactsToAccounts", "out", None)], limit=1000)
+
+# From every Contact, landing only on accounts a source has already filtered:
+t.expand("urn:c#Contact", None, [("urn:c#contactsToAccounts", "out", None, ["a1"])], limit=1000)
 ```
+
+`None` for the start keys walks from every member of the start class; an
+empty list matches nothing. A step's optional fourth element (and
+`reachable`'s `target_keys`) narrows where the walk lands. Those keys are read
+in the landing class's key space, so a key from another key space matches
+nothing.
+
+A walk's `limit` counts its starts as well as its rows (`expand`) or pairs
+(`reachable`), so a whole-class walk on a class larger than the limit is
+refused before it starts.
+
+Classes and subclass links come before the first relationship, which makes
+class membership final; one added after it is refused. A relationship's pairs
+can then arrive in batches (`extend_relationship`) and build exactly as if
+added at once.
 
 ## Develop
 
