@@ -198,7 +198,7 @@ impl Topology {
             .ok_or_else(|| TopologyError::UnknownRelationship(iri.to_owned()))
     }
 
-    fn space(&self, name: &str) -> &KeySpace {
+    pub(crate) fn space(&self, name: &str) -> &KeySpace {
         // Every class names a key space the builder created with it.
         &self.key_spaces[name]
     }
@@ -207,19 +207,20 @@ impl Topology {
     /// each once. A key that is not a member matches nothing, as in SPARQL.
     /// `None` is every member of the class, in id order. More than `limit`
     /// starts is refused before any is collected, so a whole-class walk on a
-    /// large class costs nothing to refuse.
+    /// large class costs nothing to refuse. Called once the rest of the walk
+    /// is known to be well formed, so a malformed walk is refused for what is
+    /// wrong with it, not for its size.
     fn resolve_start(
         &self,
-        class_iri: &str,
+        class: &Class,
         keys: Option<&[String]>,
         limit: usize,
-    ) -> Result<(&Class, Vec<u32>)> {
-        let class = self.class(class_iri)?;
+    ) -> Result<Vec<u32>> {
         let Some(keys) = keys else {
             if class.members.len() > limit as u64 {
                 return Err(TopologyError::LimitExceeded { limit });
             }
-            return Ok((class, class.members.iter().collect()));
+            return Ok(class.members.iter().collect());
         };
         let space = self.space(&class.key_space);
         let mut seen = HashSet::new();
@@ -231,7 +232,7 @@ impl Topology {
         if ids.len() > limit {
             return Err(TopologyError::LimitExceeded { limit });
         }
-        Ok((class, ids))
+        Ok(ids)
     }
 
     /// Where a hop may land: `class`'s members, narrowed to `keys` when given.
@@ -245,7 +246,8 @@ impl Topology {
     /// A chain of fixed hops from `start_keys` of `start_class` (`None`: every
     /// member). Returns one row per path: the start key, then the key reached
     /// at each hop. More than `limit` rows at any hop, the start included, is
-    /// refused, never truncated.
+    /// refused, never truncated. The limit bounds the paths a walk holds; a
+    /// hop still reads every neighbour of the paths it extends, landing or not.
     pub fn expand(
         &self,
         start_class: &str,
@@ -291,19 +293,16 @@ impl Topology {
 
     /// The walk behind [`Topology::expand`]: a column of ids per position in
     /// the path, and the key space of each.
-    fn walk(
+    pub(crate) fn walk(
         &self,
         start_class: &str,
         start_keys: Option<&[String]>,
         steps: &[Step],
         limit: usize,
     ) -> Result<(Vec<Vec<u32>>, Vec<&str>)> {
-        let (class, starts) = self.resolve_start(start_class, start_keys, limit)?;
+        let class = self.class(start_class)?;
         let mut spaces: Vec<&str> = vec![&class.key_space];
-        // Per hop: the ids reached, and for each the path it extends (an index
-        // into the previous hop's ids). Columns are built once, at the end.
-        let mut hops: Vec<(Vec<usize>, Vec<u32>)> = Vec::with_capacity(steps.len());
-
+        let mut hops_to_take = Vec::with_capacity(steps.len());
         for (index, step) in steps.iter().enumerate() {
             let relationship = self.relationship(&step.relationship)?;
             let at = spaces[spaces.len() - 1];
@@ -319,13 +318,24 @@ impl Topology {
                 });
             }
             let end = self.landing_class(relationship, step)?;
-            let lands = self.landing(end, step.target_keys.as_deref());
+            hops_to_take.push((
+                relationship,
+                step.direction,
+                self.landing(end, step.target_keys.as_deref()),
+            ));
+            spaces.push(&end.key_space);
+        }
+        let starts = self.resolve_start(class, start_keys, limit)?;
 
+        // Per hop: the ids reached, and for each the path it extends (an index
+        // into the previous hop's ids). Columns are built once, at the end.
+        let mut hops: Vec<(Vec<usize>, Vec<u32>)> = Vec::with_capacity(steps.len());
+        for (relationship, direction, lands) in &hops_to_take {
             let last = hops.last().map_or(&starts, |(_, reached)| reached);
             let mut origin: Vec<usize> = Vec::new();
             let mut next: Vec<u32> = Vec::new();
             for (path, &at) in last.iter().enumerate() {
-                for &neighbor in relationship.neighbors(at, step.direction) {
+                for &neighbor in relationship.neighbors(at, *direction) {
                     if lands.contains(neighbor) {
                         if next.len() == limit {
                             return Err(TopologyError::LimitExceeded { limit });
@@ -336,7 +346,6 @@ impl Topology {
                 }
             }
             hops.push((origin, next));
-            spaces.push(&end.key_space);
         }
 
         // Follow each path back from its last hop to its start.
@@ -380,9 +389,9 @@ impl Topology {
     /// `start_class`). Returns each (start, end) pair once, nearest first per
     /// start. `target_class` and `target_keys` narrow which ends are returned,
     /// not which nodes the path may pass through. More than `limit` pairs, or
-    /// more than `limit` starts, is refused: each start is a search of its own,
-    /// and the starts bound the work even when narrowed ends keep the pairs
-    /// few.
+    /// more than `limit` starts, is refused, as `expand` counts its starts.
+    /// Each start is a search of its own over what it reaches, so the limit
+    /// caps the number of searches, not the nodes each one visits.
     #[allow(clippy::too_many_arguments)]
     pub fn reachable(
         &self,
@@ -410,7 +419,7 @@ impl Topology {
                 range_space: range_space.clone(),
             });
         }
-        let (class, starts) = self.resolve_start(start_class, start_keys, limit)?;
+        let class = self.class(start_class)?;
         if &class.key_space != domain_space {
             return Err(TopologyError::StepKeySpace {
                 step: 0,
@@ -431,6 +440,7 @@ impl Topology {
             }
             None => None,
         };
+        let starts = self.resolve_start(class, start_keys, limit)?;
         let space = self.space(domain_space);
         let landing = match (target, target_keys) {
             (Some(target), keys) => Some(self.landing(target, keys)),

@@ -807,3 +807,32 @@ fn pairs_streamed_past_compaction_count_as_if_added_at_once() {
         (all.len() as u64, all.len() as u64, 2)
     );
 }
+
+#[test]
+fn a_malformed_walk_is_refused_for_what_is_wrong_not_for_its_size() {
+    let t = crm();
+    let nope = [step("urn:c#nope", Direction::Out, None)];
+    assert_eq!(
+        t.expand(CONTACT, None, &nope, 1).unwrap_err(),
+        TopologyError::UnknownRelationship("urn:c#nope".into())
+    );
+    assert!(matches!(
+        t.reachable(CONTACT, None, PARENT, Direction::Out, 1, None, None, 1)
+            .unwrap_err(),
+        TopologyError::StepKeySpace { .. }
+    ));
+}
+
+#[test]
+fn a_subclass_cycle_is_refused_at_the_first_relationship() {
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", ["a1"]).unwrap();
+    b.add_class(PREMIUM, "account", ["a2"]).unwrap();
+    b.add_subclass(PREMIUM, ACCOUNT).unwrap();
+    b.add_subclass(ACCOUNT, PREMIUM).unwrap();
+    assert!(matches!(
+        b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [])
+            .unwrap_err(),
+        TopologyError::SubclassCycle(_)
+    ));
+}

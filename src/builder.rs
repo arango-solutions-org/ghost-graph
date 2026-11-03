@@ -121,8 +121,9 @@ impl TopologyBuilder {
         Ok(())
     }
 
-    /// Record `subclass rdfs:subClassOf superclass`. At build, a superclass's
-    /// members become the union of its own and all its subclasses'.
+    /// Record `subclass rdfs:subClassOf superclass`. When membership is sealed
+    /// (at the first relationship, or at build), a superclass's members become
+    /// the union of its own and all its subclasses', and a cycle is refused.
     pub fn add_subclass(&mut self, subclass: &str, superclass: &str) -> Result<()> {
         self.require_unsealed("a subclass link")?;
         let sub = self.class(subclass)?;

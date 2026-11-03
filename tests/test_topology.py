@@ -213,3 +213,30 @@ def test_a_class_after_the_first_relationship_raises():
     b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [])
     with pytest.raises(TopologyError, match="before the first relationship"):
         b.add_class(CONTACT, "contact", ["c1"])
+
+
+def test_streaming_pairs_lets_other_threads_run():
+    # extend_relationship releases the GIL: a Python thread keeps counting
+    # while a large batch is resolved and compacted.
+    keys = [f"a{i}" for i in range(1500)]
+    pairs = [(s, o) for s in keys for o in keys[:1000]]
+    b = TopologyBuilder("h", "t")
+    b.add_class(ACCOUNT, "account", keys)
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [])
+    ticks = 0
+    done = threading.Event()
+
+    def count():
+        nonlocal ticks
+        while not done.is_set():
+            ticks += 1
+
+    counter = threading.Thread(target=count)
+    counter.start()
+    before = ticks
+    b.extend_relationship(PARENT, pairs)
+    during = ticks - before
+    done.set()
+    counter.join()
+    assert during > 0
+    assert b.build().relationship_stats(PARENT)["edges"] == len(pairs)
