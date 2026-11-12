@@ -18,6 +18,9 @@ python = ["dep:pyo3"]
 [dependencies]
 # Pinned exactly (ADR-0011 D3): the CSR core is a dependency, not a fork.
 graph_builder = "=0.4.2"
+# The same project's algorithms (PageRank, WCC), pinned the same way; 0.3.2
+# builds on graph_builder 0.4.
+graph = "=0.3.2"
 roaring = "0.11"
 thiserror = "2"
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"], optional = true }

@@ -1055,3 +1055,419 @@ fn a_malformed_walk_is_refused_for_what_is_wrong_not_for_its_budget() {
         TopologyError::InvalidArgument(_)
     ));
 }
+
+// Analytics (src/analytics.rs): PageRank and weakly connected components.
+
+/// One class of accounts, keys in the order given (so `keys[i]` is id i), and
+/// `parentAccount` over them.
+fn accounts(keys: &[String], edges: &[(usize, usize)]) -> Topology {
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", keys.iter().map(String::as_str))
+        .unwrap();
+    b.add_relationship(
+        PARENT,
+        ACCOUNT,
+        ACCOUNT,
+        edges
+            .iter()
+            .map(|&(s, o)| (keys[s].as_str(), keys[o].as_str())),
+    )
+    .unwrap();
+    b.build().unwrap()
+}
+
+fn numbered(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("a{i}")).collect()
+}
+
+/// PageRank by power iteration in f64, run to convergence, with the formula
+/// `graph` uses: `(1 - d)/N` plus `d` times each in-neighbour's score over its
+/// out-degree, a node with no out-edge passing nothing on. A graph with no such
+/// node gives the usual PageRank (networkx's).
+fn reference_page_rank(n: usize, edges: &[(usize, usize)], damping: f64) -> Vec<f64> {
+    let mut edges = edges.to_vec();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut out = vec![0usize; n];
+    for &(u, _) in &edges {
+        out[u] += 1;
+    }
+    let mut x = vec![1.0 / n as f64; n];
+    for _ in 0..2000 {
+        let mut next = vec![(1.0 - damping) / n as f64; n];
+        for &(u, v) in &edges {
+            next[v] += damping * x[u] / out[u] as f64;
+        }
+        x = next;
+    }
+    x
+}
+
+fn converged() -> PageRankParams {
+    PageRankParams {
+        max_iterations: 500,
+        tolerance: 0.0,
+        ..PageRankParams::default()
+    }
+}
+
+fn scores(rank: &PageRank<'_>) -> Vec<f64> {
+    rank.ranks.iter().map(|&(_, s)| f64::from(s)).collect()
+}
+
+fn assert_close(got: &[f64], want: &[f64], tolerance: f64) {
+    assert_eq!(got.len(), want.len());
+    for (i, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!(
+            (g - w).abs() <= tolerance * w.abs().max(1e-12),
+            "node {i}: {g} against {w}"
+        );
+    }
+}
+
+#[test]
+fn page_rank_on_a_cycle_is_uniform() {
+    let t = crm();
+    let rank = t
+        .page_rank(ACCOUNT, &[(PARENT, Direction::Out)], converged(), 10)
+        .unwrap();
+    let keys: Vec<&str> = rank.ranks.iter().map(|&(k, _)| k).collect();
+    assert_eq!(keys, ["a1", "a2", "a3"]);
+    assert_close(&scores(&rank), &[1.0 / 3.0; 3], 1e-5);
+}
+
+#[test]
+fn page_rank_matches_the_reference_where_every_node_has_an_out_edge() {
+    // A self-loop on a1 included: it is an edge like any other.
+    let keys = numbered(5);
+    let edges = [
+        (0, 1),
+        (0, 2),
+        (1, 1),
+        (1, 2),
+        (2, 0),
+        (3, 2),
+        (3, 4),
+        (4, 3),
+    ];
+    let t = accounts(&keys, &edges);
+    let rank = t
+        .page_rank(ACCOUNT, &[(PARENT, Direction::Out)], converged(), 10)
+        .unwrap();
+    let want = reference_page_rank(5, &edges, 0.85);
+    assert_close(&scores(&rank), &want, 1e-4);
+    // No node leaks rank, so the scores sum to 1.
+    assert!((scores(&rank).iter().sum::<f64>() - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn page_rank_leaks_the_rank_of_a_node_with_no_out_edge() {
+    // a0 -> a1: a0 gets (1 - d)/2 = 0.075, a1 that plus 0.85 * 0.075.
+    let t = accounts(&numbered(2), &[(0, 1)]);
+    let rank = t
+        .page_rank(ACCOUNT, &[(PARENT, Direction::Out)], converged(), 10)
+        .unwrap();
+    assert_close(&scores(&rank), &[0.075, 0.13875], 1e-5);
+    // `In` turns the edge round.
+    let rank = t
+        .page_rank(ACCOUNT, &[(PARENT, Direction::In)], converged(), 10)
+        .unwrap();
+    assert_close(&scores(&rank), &[0.13875, 0.075], 1e-5);
+}
+
+#[test]
+fn page_rank_counts_members_no_edge_touches() {
+    // a0 <-> a1, and a2 alone: N is 3, so a2 gets 0.15/3 and a0, a1 get
+    // 0.05 / 0.15 each.
+    let t = accounts(&numbered(3), &[(0, 1), (1, 0)]);
+    let rank = t
+        .page_rank(ACCOUNT, &[(PARENT, Direction::Out)], converged(), 10)
+        .unwrap();
+    assert_close(&scores(&rank), &[1.0 / 3.0, 1.0 / 3.0, 0.05], 1e-5);
+}
+
+#[test]
+fn a_self_loop_is_kept() {
+    // One member with a self-loop: x = 0.15 + 0.85 x, so x = 1.
+    let t = accounts(&numbered(1), &[(0, 0)]);
+    let rank = t
+        .page_rank(ACCOUNT, &[(PARENT, Direction::Out)], converged(), 10)
+        .unwrap();
+    assert_close(&scores(&rank), &[1.0], 1e-4);
+    assert_eq!(
+        t.connected_components(ACCOUNT, &[PARENT], 10).unwrap(),
+        [["a0"]]
+    );
+}
+
+#[test]
+fn page_rank_runs_over_the_subgraph_a_class_induces() {
+    // PremiumAccount is a3 alone: a3 -> a1 leaves it, so a3 has no edge.
+    let t = crm();
+    let rank = t
+        .page_rank(PREMIUM, &[(PARENT, Direction::Out)], converged(), 10)
+        .unwrap();
+    assert_eq!(rank.ranks.len(), 1);
+    assert_eq!(rank.ranks[0].0, "a3");
+    assert_close(&scores(&rank), &[0.15], 1e-5);
+    assert_eq!(
+        t.connected_components(PREMIUM, &[PARENT], 10).unwrap(),
+        [["a3"]]
+    );
+}
+
+#[test]
+fn a_pair_held_by_two_relationships_is_one_edge() {
+    const MERGED: &str = "urn:c#mergedInto";
+    let keys = numbered(3);
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", keys.iter().map(String::as_str))
+        .unwrap();
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [("a0", "a1"), ("a1", "a2")])
+        .unwrap();
+    b.add_relationship(MERGED, ACCOUNT, ACCOUNT, [("a0", "a1"), ("a2", "a0")])
+        .unwrap();
+    let t = b.build().unwrap();
+    let both = t
+        .page_rank(
+            ACCOUNT,
+            &[(PARENT, Direction::Out), (MERGED, Direction::Out)],
+            converged(),
+            10,
+        )
+        .unwrap();
+    let union = accounts(&keys, &[(0, 1), (1, 2), (2, 0)]);
+    let once = union
+        .page_rank(ACCOUNT, &[(PARENT, Direction::Out)], converged(), 10)
+        .unwrap();
+    assert_eq!(scores(&both), scores(&once));
+}
+
+#[test]
+fn a_relationship_between_two_key_spaces_is_refused() {
+    // c1 and a1 are both id 0: one graph over both would make them one node.
+    let t = crm();
+    let err = t
+        .page_rank(
+            CONTACT,
+            &[(CONTACTS, Direction::Out)],
+            PageRankParams::default(),
+            10,
+        )
+        .unwrap_err();
+    assert!(matches!(err, TopologyError::NotWithinKeySpace { .. }));
+    let err = t
+        .connected_components(ACCOUNT, &[PARENT, CONTACTS], 10)
+        .unwrap_err();
+    assert!(matches!(err, TopologyError::NotWithinKeySpace { .. }));
+    // A same-key-space relationship over a class in another key space.
+    let err = t.connected_components(CONTACT, &[PARENT], 10).unwrap_err();
+    assert!(matches!(err, TopologyError::NotWithinKeySpace { .. }));
+}
+
+#[test]
+fn analytics_refuse_more_members_than_the_limit() {
+    let t = crm();
+    let out = [(PARENT, Direction::Out)];
+    assert_eq!(
+        t.page_rank(ACCOUNT, &out, PageRankParams::default(), 2)
+            .unwrap_err(),
+        TopologyError::LimitExceeded { limit: 2 }
+    );
+    assert_eq!(
+        t.connected_components(ACCOUNT, &[PARENT], 2).unwrap_err(),
+        TopologyError::LimitExceeded { limit: 2 }
+    );
+    assert_eq!(
+        t.page_rank(ACCOUNT, &out, PageRankParams::default(), 3)
+            .unwrap()
+            .ranks
+            .len(),
+        3
+    );
+    assert_eq!(
+        t.connected_components(ACCOUNT, &[PARENT], 3).unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn a_malformed_analytic_is_refused_for_what_is_wrong() {
+    let t = crm();
+    let out = [(PARENT, Direction::Out)];
+    let bad = |params: PageRankParams| t.page_rank(ACCOUNT, &out, params, 0).unwrap_err();
+    for params in [
+        PageRankParams {
+            damping: 1.0,
+            ..PageRankParams::default()
+        },
+        PageRankParams {
+            damping: -0.1,
+            ..PageRankParams::default()
+        },
+        PageRankParams {
+            max_iterations: 0,
+            ..PageRankParams::default()
+        },
+        PageRankParams {
+            tolerance: f64::NAN,
+            ..PageRankParams::default()
+        },
+        PageRankParams {
+            tolerance: -1.0,
+            ..PageRankParams::default()
+        },
+    ] {
+        assert!(matches!(bad(params), TopologyError::InvalidArgument(_)));
+    }
+    assert!(matches!(
+        t.page_rank(ACCOUNT, &[], PageRankParams::default(), 0)
+            .unwrap_err(),
+        TopologyError::InvalidArgument(_)
+    ));
+    assert_eq!(
+        t.connected_components(ACCOUNT, &["urn:c#nope"], 0)
+            .unwrap_err(),
+        TopologyError::UnknownRelationship("urn:c#nope".into())
+    );
+    assert_eq!(
+        t.connected_components("urn:c#Nope", &[PARENT], 0)
+            .unwrap_err(),
+        TopologyError::UnknownClass("urn:c#Nope".into())
+    );
+}
+
+#[test]
+fn analytics_over_an_empty_class_or_no_edges() {
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", ["a1", "a2"]).unwrap();
+    b.add_class(PREMIUM, "account", Vec::<&str>::new()).unwrap();
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, []).unwrap();
+    let t = b.build().unwrap();
+    let out = [(PARENT, Direction::Out)];
+    let empty = t
+        .page_rank(PREMIUM, &out, PageRankParams::default(), 0)
+        .unwrap();
+    assert!(empty.ranks.is_empty());
+    assert!(t
+        .connected_components(PREMIUM, &[PARENT], 0)
+        .unwrap()
+        .is_empty());
+    // No edges: every member is its own component, and ranks (1 - d)/N.
+    let rank = t.page_rank(ACCOUNT, &out, converged(), 10).unwrap();
+    assert_close(&scores(&rank), &[0.075, 0.075], 1e-5);
+    assert_eq!(
+        t.connected_components(ACCOUNT, &[PARENT], 10).unwrap(),
+        [["a1"], ["a2"]]
+    );
+}
+
+#[test]
+fn page_rank_reports_how_it_stopped() {
+    let t = accounts(&numbered(2), &[(0, 1)]);
+    let out = [(PARENT, Direction::Out)];
+    let one = PageRankParams {
+        max_iterations: 1,
+        ..PageRankParams::default()
+    };
+    let rank = t.page_rank(ACCOUNT, &out, one, 10).unwrap();
+    assert_eq!(rank.iterations, 1);
+    assert!(rank.error > one.tolerance);
+    let rank = t
+        .page_rank(ACCOUNT, &out, PageRankParams::default(), 10)
+        .unwrap();
+    assert!(rank.iterations < PageRankParams::default().max_iterations);
+    assert!(rank.error < PageRankParams::default().tolerance);
+}
+
+#[test]
+fn connected_components_ignore_direction_and_come_in_member_order() {
+    // a0 -> a1 -> a2 -> a0; a4 -> a3 (followed either way); a5 alone; a6 -> a6.
+    let t = accounts(&numbered(7), &[(0, 1), (1, 2), (2, 0), (4, 3), (6, 6)]);
+    assert_eq!(
+        t.connected_components(ACCOUNT, &[PARENT], 7).unwrap(),
+        vec![
+            vec!["a0", "a1", "a2"],
+            vec!["a3", "a4"],
+            vec!["a5"],
+            vec!["a6"],
+        ]
+    );
+}
+
+/// Deterministic pseudo-random edges, without a dependency.
+fn scattered_edges(n: usize, count: usize, mut seed: u64) -> Vec<(usize, usize)> {
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    (0..count).map(|_| (next(), next())).collect()
+}
+
+#[test]
+fn connected_components_match_a_union_find_over_many_chunks() {
+    // More nodes than one of the algorithm's chunks, and sparse enough for
+    // many components: checks its sampling and linking against plain
+    // union-find.
+    let n = 40_000;
+    let edges = scattered_edges(n, 25_000, 0x9E37_79B9_7F4A_7C15);
+    let keys = numbered(n);
+    let t = accounts(&keys, &edges);
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for &(u, v) in &edges {
+        let (ru, rv) = (find(&mut parent, u), find(&mut parent, v));
+        parent[ru.max(rv)] = ru.min(rv);
+    }
+    let mut want: Vec<Vec<&str>> = Vec::new();
+    let mut number = vec![usize::MAX; n];
+    for (i, key) in keys.iter().enumerate() {
+        let root = find(&mut parent, i);
+        if number[root] == usize::MAX {
+            number[root] = want.len();
+            want.push(Vec::new());
+        }
+        want[number[root]].push(key);
+    }
+    let got = t.connected_components(ACCOUNT, &[PARENT], n).unwrap();
+    assert!(got.len() > 1000);
+    assert_eq!(got, want);
+}
+
+#[test]
+fn page_rank_over_many_chunks_matches_the_reference() {
+    // Above 16,384 nodes `graph` runs PageRank on several threads: the keys
+    // and their order are the same every run, and the scores agree with the
+    // reference to well within f32.
+    let n = 20_000;
+    let mut edges: Vec<(usize, usize)> = (0..n).map(|i| (i, (i + 1) % n)).collect();
+    edges.extend(scattered_edges(n, 40_000, 42));
+    let keys = numbered(n);
+    let t = accounts(&keys, &edges);
+    let params = PageRankParams {
+        max_iterations: 100,
+        ..converged()
+    };
+    let out = [(PARENT, Direction::Out)];
+    let first = t.page_rank(ACCOUNT, &out, params, n).unwrap();
+    let again = t.page_rank(ACCOUNT, &out, params, n).unwrap();
+    fn order<'a>(r: &PageRank<'a>) -> Vec<&'a str> {
+        r.ranks.iter().map(|&(k, _)| k).collect()
+    }
+    assert_eq!(
+        order(&first),
+        keys.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    assert_eq!(order(&first), order(&again));
+    let want = reference_page_rank(n, &edges, 0.85);
+    assert_close(&scores(&first), &want, 1e-3);
+    assert_close(&scores(&again), &want, 1e-3);
+}

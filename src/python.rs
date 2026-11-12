@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString};
 
 use crate::keyspace::KeySpace;
-use crate::{Direction, Step, Topology, TopologyBuilder};
+use crate::{Direction, PageRankParams, Step, Topology, TopologyBuilder};
 
 create_exception!(_core, TopologyError, PyValueError);
 create_exception!(_core, TopologyLimitExceeded, TopologyError);
@@ -146,6 +146,17 @@ fn into_steps(steps: Vec<PyStep>) -> PyResult<Vec<Step>> {
         .collect::<crate::Result<Vec<Step>>>()
         .map_err(raise)
 }
+
+/// A relationship an analytic runs over, as Python spells it: its IRI (followed
+/// `"out"`), or `(iri, "out" | "in")`.
+#[derive(FromPyObject)]
+enum PyAnalysed {
+    Plain(String),
+    Directed(String, String),
+}
+
+/// A PageRank as Python receives it: `(ranks, iterations, error)`.
+type PyPageRank = (Vec<(String, f64)>, usize, f64);
 
 /// A column of ids as a Python list of their keys. Paths that share a prefix
 /// are adjacent, so a key repeated by fan-out comes in runs; a run shares one
@@ -325,6 +336,84 @@ impl PyTopology {
                 limit,
                 max_visits,
             )
+        })
+        .map_err(raise)
+    }
+
+    /// PageRank over `class_iri`'s members and the edges of `relationships`
+    /// between them, each a relationship IRI (followed from domain to range)
+    /// or `(iri, "out" | "in")`. Returns `(ranks, iterations, error)`: a
+    /// `(key, score)` per member in the class's id order, the iterations run,
+    /// and the last iteration's total change in scores. A node with no
+    /// out-edge passes its score to nobody, so then the scores sum to less
+    /// than 1. More than `limit` members raises `TopologyLimitExceeded`.
+    #[pyo3(signature = (class_iri, relationships, *, damping = PageRankParams::default().damping, max_iterations = PageRankParams::default().max_iterations, tolerance = PageRankParams::default().tolerance, limit))]
+    #[allow(clippy::too_many_arguments)]
+    fn page_rank(
+        &self,
+        py: Python<'_>,
+        class_iri: &str,
+        relationships: Vec<PyAnalysed>,
+        damping: f32,
+        max_iterations: usize,
+        tolerance: f64,
+        limit: usize,
+    ) -> PyResult<PyPageRank> {
+        let relationships = relationships
+            .into_iter()
+            .map(|r| match r {
+                PyAnalysed::Plain(iri) => Ok((iri, Direction::Out)),
+                PyAnalysed::Directed(iri, direction) => Ok((iri, Direction::parse(&direction)?)),
+            })
+            .collect::<crate::Result<Vec<_>>>()
+            .map_err(raise)?;
+        let params = PageRankParams {
+            damping,
+            max_iterations,
+            tolerance,
+        };
+        let topology = &self.inner;
+        py.detach(|| {
+            let relationships: Vec<(&str, Direction)> = relationships
+                .iter()
+                .map(|(iri, direction)| (iri.as_str(), *direction))
+                .collect();
+            let rank = topology.page_rank(class_iri, &relationships, params, limit)?;
+            let ranks = rank
+                .ranks
+                .into_iter()
+                .map(|(key, score)| (key.to_owned(), f64::from(score)))
+                .collect();
+            Ok((ranks, rank.iterations, rank.error))
+        })
+        .map_err(raise)
+    }
+
+    /// The weakly connected components of `class_iri`'s members over the
+    /// edges of `relationships` (IRIs; direction does not matter) between
+    /// them. Returns each component as its keys in id order, components in
+    /// the order of their first member; a member no edge touches is a
+    /// component of its own. More than `limit` members raises
+    /// `TopologyLimitExceeded`.
+    #[pyo3(signature = (class_iri, relationships, *, limit))]
+    fn connected_components(
+        &self,
+        py: Python<'_>,
+        class_iri: &str,
+        relationships: Vec<String>,
+        limit: usize,
+    ) -> PyResult<Vec<Vec<String>>> {
+        let topology = &self.inner;
+        py.detach(|| {
+            let relationships: Vec<&str> = relationships.iter().map(String::as_str).collect();
+            topology
+                .connected_components(class_iri, &relationships, limit)
+                .map(|components| {
+                    components
+                        .into_iter()
+                        .map(|keys| keys.into_iter().map(str::to_owned).collect())
+                        .collect()
+                })
         })
         .map_err(raise)
     }

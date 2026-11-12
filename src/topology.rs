@@ -211,13 +211,13 @@ impl Topology {
         graphs + dictionaries as u64
     }
 
-    fn class(&self, iri: &str) -> Result<&Class> {
+    pub(crate) fn class(&self, iri: &str) -> Result<&Class> {
         self.classes
             .get(iri)
             .ok_or_else(|| TopologyError::UnknownClass(iri.to_owned()))
     }
 
-    fn relationship(&self, iri: &str) -> Result<&Relationship> {
+    pub(crate) fn relationship(&self, iri: &str) -> Result<&Relationship> {
         self.relationships
             .get(iri)
             .ok_or_else(|| TopologyError::UnknownRelationship(iri.to_owned()))

@@ -20,6 +20,13 @@ where a walk may land to keys a source has already filtered.
 ``limit`` bounds what a walk returns; the keyword-only ``max_visits`` bounds
 what it reads (neighbours read by ``expand``, nodes searched by ``reachable``).
 Over either, the walk raises ``TopologyLimitExceeded``; it is never truncated.
+
+``page_rank`` and ``connected_components`` run over a class's members and the
+edges of relationships from its key space to itself, and return keys (and
+scores), one row per member::
+
+    ranks, iterations, error = t.page_rank(ACCOUNT, [PARENT], limit=1000)
+    t.connected_components(ACCOUNT, [PARENT], limit=1000)
 """
 
 from ghost_graph._core import (

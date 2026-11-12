@@ -26,7 +26,8 @@ fetches whatever values its answer shows from the sources that own them.
   counted in `relationship_stats`.
 
 The CSR core is [`graph_builder`](https://github.com/neo4j-labs/graph), pinned
-exactly; this crate owns the API above it.
+exactly, and PageRank and connected components are the same project's `graph`
+crate, pinned the same way; this crate owns the API above them.
 
 ## Use
 
@@ -74,6 +75,45 @@ Classes and subclass links come before the first relationship, which makes
 class membership final; one added after it is refused. A relationship's pairs
 can then arrive in batches (`extend_relationship`) and build exactly as if
 added at once.
+
+## Analytics
+
+PageRank and weakly connected components run over one class's members and the
+edges of one or more relationships between them (CDF M13 FR-8):
+
+```python
+ranks, iterations, error = t.page_rank("urn:c#Account", ["urn:c#parentAccount"], limit=1_000_000)
+components = t.connected_components("urn:c#Account", ["urn:c#parentAccount"], limit=1_000_000)
+```
+
+- **Nodes** are every member of the class, including members no edge touches,
+  so PageRank's node total and the components of one are right. **Edges** are
+  the relationships' pairs with both ends members, so a subclass gets the
+  subgraph its members induce. A pair held by two of the relationships is one
+  edge; a pair `(u, u)` is a self-loop and is kept.
+- Every relationship must run from the class's key space to itself. Between two
+  key spaces an id names two different entities, and one graph over both would
+  join them; that is refused.
+- **PageRank** is directed: a relationship given as its IRI is followed from
+  domain to range, or give `(iri, "in")` to reverse it. The defaults are
+  `damping=0.85`, `max_iterations=20`, `tolerance=1e-4` (the `graph` crate's).
+  Scores come back as `(key, score)` in the class's id order, with the
+  iterations run and the last iteration's total change, so a run that stopped
+  at `max_iterations` before converging says so. A node with no out-edge passes
+  its score to nobody: where there is one, the scores sum to less than 1 (where
+  there is none they are networkx's).
+- **Components** are weak (edges followed either way): each is a list of keys
+  in id order, components in the order of their first member.
+- **Limits.** Each returns one row per member, so a class with more members
+  than `limit` is refused before anything is built.
+- **Determinism.** Keys and their order are fixed by the snapshot. Component
+  membership is exact. PageRank scores repeat exactly for a class of up to
+  16,384 members; above that the `graph` crate updates scores in place from
+  several threads, so low-order digits can differ between runs.
+
+Both release the GIL. The graph they run over is built for the call and
+dropped after it: at its peak, while it is built, up to about 24 bytes per
+edge.
 
 ## Develop
 
