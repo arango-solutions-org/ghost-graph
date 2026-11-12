@@ -240,3 +240,92 @@ def test_streaming_pairs_lets_other_threads_run():
     counter.join()
     assert during > 0
     assert b.build().relationship_stats(PARENT)["edges"] == len(pairs)
+
+
+def test_max_visits_boundary_on_expand(crm):
+    # Six neighbours read over two hops: a budget of six walks, five refuses.
+    steps = [(CONTACTS, "out", None), (PARENT, "out", None)]
+    rows = crm.expand(CONTACT, None, steps, 100)
+    assert crm.expand(CONTACT, None, steps, 100, max_visits=6) == rows
+    assert crm.expand(CONTACT, None, steps, 100, max_visits=None) == rows
+    with pytest.raises(TopologyLimitExceeded, match="max_visits"):
+        crm.expand(CONTACT, None, steps, 100, max_visits=5)
+    assert crm.expand_columns(CONTACT, None, steps, 100, max_visits=6) == [
+        list(column) for column in zip(*rows)
+    ]
+    with pytest.raises(TopologyLimitExceeded, match="refused, not truncated"):
+        crm.expand_columns(CONTACT, None, steps, 100, max_visits=5)
+
+
+def test_max_visits_boundary_on_reachable(crm):
+    # `+` from a1 round the three-cycle visits a1, a2, a3, then a1 again.
+    pairs = crm.reachable(ACCOUNT, ["a1"], PARENT, limit=100)
+    assert crm.reachable(ACCOUNT, ["a1"], PARENT, limit=100, max_visits=4) == pairs
+    with pytest.raises(TopologyLimitExceeded, match="max_visits"):
+        crm.reachable(ACCOUNT, ["a1"], PARENT, limit=100, max_visits=3)
+
+
+def test_max_visits_is_keyword_only(crm):
+    with pytest.raises(TypeError):
+        crm.expand(CONTACT, None, [(CONTACTS, "out", None)], 100, 6)
+    with pytest.raises(TypeError):
+        crm.expand_columns(CONTACT, None, [(CONTACTS, "out", None)], 100, 6)
+    with pytest.raises(OverflowError):
+        crm.expand(CONTACT, None, [(CONTACTS, "out", None)], 100, max_visits=-1)
+
+
+def _chain(length: int) -> Topology:
+    keys = [f"a{i}" for i in range(length)]
+    b = TopologyBuilder("h", "t")
+    b.add_class(ACCOUNT, "account", keys)
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, list(zip(keys, keys[1:])))
+    return b.build()
+
+
+def _ticks_during(walk) -> int:
+    """How often a Python thread ran while `walk` did: more than none only
+    if the walk released the GIL."""
+    ticks = 0
+    done = threading.Event()
+
+    def count():
+        nonlocal ticks
+        while not done.is_set():
+            ticks += 1
+
+    counter = threading.Thread(target=count)
+    counter.start()
+    try:
+        before = ticks
+        walk()
+        return ticks - before
+    finally:
+        done.set()
+        counter.join()
+
+
+def test_a_walk_with_a_budget_still_releases_the_gil():
+    # Searches from the first 200 links of a 100,000-link chain, landing only
+    # on its end: millions of visits for 200 pairs.
+    length = 100_000
+    chain = _chain(length)
+    starts = [f"a{i}" for i in range(200)]
+    end = [f"a{length - 1}"]
+    visits = sum(length - i for i in range(200))
+    got: list = []
+
+    def walk():
+        got.extend(chain.reachable(
+            ACCOUNT, starts, PARENT, target_keys=end, limit=1000, max_visits=visits
+        ))
+
+    assert _ticks_during(walk) > 0
+    assert len(got) == 200
+
+    def refused():
+        with pytest.raises(TopologyLimitExceeded):
+            chain.reachable(
+                ACCOUNT, starts, PARENT, target_keys=end, limit=1000, max_visits=visits - 1
+            )
+
+    assert _ticks_during(refused) > 0

@@ -16,6 +16,10 @@ Build classes first, then subclass links, then relationships::
 ``None`` for the start keys walks from every member of the start class. A
 step's optional fourth element, and ``reachable``'s ``target_keys``, narrow
 where a walk may land to keys a source has already filtered.
+
+``limit`` bounds what a walk returns; the keyword-only ``max_visits`` bounds
+what it reads (neighbours read by ``expand``, nodes searched by ``reachable``).
+Over either, the walk raises ``TopologyLimitExceeded``; it is never truncated.
 """
 
 from ghost_graph._core import (

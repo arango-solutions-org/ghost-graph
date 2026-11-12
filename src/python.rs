@@ -2,8 +2,8 @@
 //!
 //! Walks release the GIL, so several engine threads can walk one topology at
 //! once. Every refusal raises `TopologyError` (a `ValueError`); a walk over its
-//! limit raises the subclass `TopologyLimitExceeded`, so a caller can tell "too
-//! big to answer here" from "asked wrongly".
+//! `limit` or its `max_visits` raises the subclass `TopologyLimitExceeded`, so
+//! a caller can tell "too big to answer here" from "asked wrongly".
 
 use std::collections::HashMap;
 
@@ -20,7 +20,8 @@ create_exception!(_core, TopologyLimitExceeded, TopologyError);
 
 fn raise(err: crate::TopologyError) -> PyErr {
     match err {
-        crate::TopologyError::LimitExceeded { .. } => {
+        crate::TopologyError::LimitExceeded { .. }
+        | crate::TopologyError::VisitsExceeded { .. } => {
             TopologyLimitExceeded::new_err(err.to_string())
         }
         _ => TopologyError::new_err(err.to_string()),
@@ -226,6 +227,9 @@ impl PyTopology {
     /// `(relationship_iri, "out" | "in", target_class_iri | None)`, each
     /// optionally with a fourth element, the keys the hop may land on. Returns
     /// one list per path: the start key, then the key reached at each hop.
+    /// `limit` bounds the paths held; `max_visits` (keyword-only, `None` for
+    /// no budget) bounds the neighbours read across all hops.
+    #[pyo3(signature = (start_class, start_keys, steps, limit, *, max_visits = None))]
     fn expand(
         &self,
         py: Python<'_>,
@@ -233,17 +237,28 @@ impl PyTopology {
         start_keys: Option<Vec<String>>,
         steps: Vec<PyStep>,
         limit: usize,
+        max_visits: Option<usize>,
     ) -> PyResult<Vec<Vec<String>>> {
         let steps = into_steps(steps)?;
         let topology = &self.inner;
-        py.detach(|| topology.expand(start_class, start_keys.as_deref(), &steps, limit))
-            .map_err(raise)
+        py.detach(|| {
+            topology.expand(
+                start_class,
+                start_keys.as_deref(),
+                &steps,
+                limit,
+                max_visits,
+            )
+        })
+        .map_err(raise)
     }
 
     /// `expand` as columns: one list of keys per position in the path, start
     /// first, every list in path order. No list per path, which is most of
     /// what a wide result costs in Python, and a key repeated down a column by
-    /// fan-out is one string, not one per path.
+    /// fan-out is one string, not one per path. `limit` and `max_visits` as
+    /// for `expand`.
+    #[pyo3(signature = (start_class, start_keys, steps, limit, *, max_visits = None))]
     fn expand_columns<'py>(
         &self,
         py: Python<'py>,
@@ -251,11 +266,20 @@ impl PyTopology {
         start_keys: Option<Vec<String>>,
         steps: Vec<PyStep>,
         limit: usize,
+        max_visits: Option<usize>,
     ) -> PyResult<Bound<'py, PyList>> {
         let steps = into_steps(steps)?;
         let topology = &self.inner;
         let (columns, spaces) = py
-            .detach(|| topology.walk(start_class, start_keys.as_deref(), &steps, limit))
+            .detach(|| {
+                topology.walk(
+                    start_class,
+                    start_keys.as_deref(),
+                    &steps,
+                    limit,
+                    max_visits,
+                )
+            })
             .map_err(raise)?;
         let lists = columns
             .iter()
@@ -269,8 +293,10 @@ impl PyTopology {
     /// (`min_hops=0`) from `start_keys` (`None`: every member of
     /// `start_class`), as distinct `(start, end)` pairs. `target_class` and
     /// `target_keys` narrow which ends are returned. More than `limit` pairs,
-    /// or more than `limit` starts, raises `TopologyLimitExceeded`.
-    #[pyo3(signature = (start_class, start_keys, relationship, *, direction = "out", min_hops = 1, target_class = None, target_keys = None, limit))]
+    /// or more than `limit` starts, raises `TopologyLimitExceeded`, as does a
+    /// search that would visit more than `max_visits` nodes across all starts
+    /// (`None`: no budget).
+    #[pyo3(signature = (start_class, start_keys, relationship, *, direction = "out", min_hops = 1, target_class = None, target_keys = None, limit, max_visits = None))]
     #[allow(clippy::too_many_arguments)]
     fn reachable(
         &self,
@@ -283,6 +309,7 @@ impl PyTopology {
         target_class: Option<&str>,
         target_keys: Option<Vec<String>>,
         limit: usize,
+        max_visits: Option<usize>,
     ) -> PyResult<Vec<(String, String)>> {
         let direction = Direction::parse(direction).map_err(raise)?;
         let topology = &self.inner;
@@ -296,6 +323,7 @@ impl PyTopology {
                 target_class,
                 target_keys.as_deref(),
                 limit,
+                max_visits,
             )
         })
         .map_err(raise)

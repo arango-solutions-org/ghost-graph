@@ -104,6 +104,7 @@ fn one_hop_out_keeps_the_cross_key_space_zero_zero_edge() {
             Some(&keys(&["c1", "c2"])),
             &[step(CONTACTS, Direction::Out, None)],
             100,
+            None,
         )
         .unwrap();
     assert_eq!(got, rows(&[&["c1", "a1"], &["c2", "a1"]]));
@@ -118,6 +119,7 @@ fn one_hop_in_walks_the_inverse() {
             Some(&keys(&["a1"])),
             &[step(CONTACTS, Direction::In, None)],
             100,
+            None,
         )
         .unwrap();
     assert_eq!(got, rows(&[&["a1", "c1"], &["a1", "c2"]]));
@@ -132,6 +134,7 @@ fn a_subclass_member_is_reached_through_a_superclass_range() {
             Some(&keys(&["c3"])),
             &[step(CONTACTS, Direction::Out, None)],
             100,
+            None,
         )
         .unwrap();
     assert_eq!(got, rows(&[&["c3", "a3"]]));
@@ -146,6 +149,7 @@ fn target_class_narrows_a_hop_to_a_subclass() {
             Some(&keys(&["c1", "c2", "c3"])),
             &[step(CONTACTS, Direction::Out, Some(PREMIUM))],
             100,
+            None,
         )
         .unwrap();
     assert_eq!(got, rows(&[&["c3", "a3"]]));
@@ -163,6 +167,7 @@ fn two_hops_return_one_row_per_path() {
                 step(PARENT, Direction::Out, None),
             ],
             100,
+            None,
         )
         .unwrap();
     // c1 and c2 both reach a1, so a1→a2 appears once for each: bag semantics.
@@ -203,6 +208,7 @@ fn an_edge_to_a_sibling_class_member_dangles() {
             Some(&keys(&["c1"])),
             &[step(CONTACTS, Direction::Out, None)],
             10,
+            None,
         )
         .unwrap();
     assert!(got.is_empty());
@@ -212,7 +218,13 @@ fn an_edge_to_a_sibling_class_member_dangles() {
 fn start_keys_that_are_not_members_match_nothing() {
     let t = crm();
     let got = t
-        .expand(PREMIUM, Some(&keys(&["a1", "nope", "a3", "a3"])), &[], 100)
+        .expand(
+            PREMIUM,
+            Some(&keys(&["a1", "nope", "a3", "a3"])),
+            &[],
+            100,
+            None,
+        )
         .unwrap();
     assert_eq!(got, rows(&[&["a3"]]));
 }
@@ -220,12 +232,18 @@ fn start_keys_that_are_not_members_match_nothing() {
 #[test]
 fn no_start_keys_starts_from_every_member_of_the_class() {
     let t = crm();
-    let got = t.expand(ACCOUNT, None, &[], 100).unwrap();
+    let got = t.expand(ACCOUNT, None, &[], 100, None).unwrap();
     assert_eq!(got, rows(&[&["a1"], &["a2"], &["a3"]]));
-    let got = t.expand(PREMIUM, None, &[], 100).unwrap();
+    let got = t.expand(PREMIUM, None, &[], 100, None).unwrap();
     assert_eq!(got, rows(&[&["a3"]]));
     let got = t
-        .expand(CONTACT, None, &[step(CONTACTS, Direction::Out, None)], 100)
+        .expand(
+            CONTACT,
+            None,
+            &[step(CONTACTS, Direction::Out, None)],
+            100,
+            None,
+        )
         .unwrap();
     assert_eq!(got, rows(&[&["c1", "a1"], &["c2", "a1"], &["c3", "a3"]]));
 }
@@ -239,6 +257,7 @@ fn an_empty_start_list_matches_nothing() {
             Some(&[]),
             &[step(CONTACTS, Direction::Out, None)],
             100,
+            None,
         )
         .unwrap();
     assert!(got.is_empty());
@@ -247,7 +266,7 @@ fn an_empty_start_list_matches_nothing() {
 #[test]
 fn a_whole_class_start_over_the_limit_is_refused() {
     let t = crm();
-    let err = t.expand(ACCOUNT, None, &[], 2).unwrap_err();
+    let err = t.expand(ACCOUNT, None, &[], 2, None).unwrap_err();
     assert_eq!(err, TopologyError::LimitExceeded { limit: 2 });
 }
 
@@ -260,6 +279,7 @@ fn target_keys_narrow_where_a_hop_lands() {
             None,
             &[landing_on(CONTACTS, Direction::Out, None, &["a3", "nope"])],
             100,
+            None,
         )
         .unwrap();
     assert_eq!(got, rows(&[&["c3", "a3"]]));
@@ -273,6 +293,7 @@ fn target_keys_narrow_where_a_hop_lands() {
                 step(PARENT, Direction::Out, None),
             ],
             100,
+            None,
         )
         .unwrap();
     assert_eq!(got, rows(&[&["c1", "a1", "a2"], &["c2", "a1", "a2"]]));
@@ -293,6 +314,7 @@ fn target_keys_and_target_class_both_apply() {
                 &["a1", "a3"],
             )],
             100,
+            None,
         )
         .unwrap();
     assert_eq!(got, rows(&[&["c3", "a3"]]));
@@ -302,6 +324,7 @@ fn target_keys_and_target_class_both_apply() {
             all,
             &[landing_on(CONTACTS, Direction::Out, Some(PREMIUM), &["a1"])],
             100,
+            None,
         )
         .unwrap();
     assert!(got.is_empty());
@@ -317,6 +340,7 @@ fn target_keys_are_read_in_the_landing_key_space() {
             None,
             &[landing_on(CONTACTS, Direction::Out, None, &["c1"])],
             100,
+            None,
         )
         .unwrap();
     assert!(got.is_empty());
@@ -335,6 +359,7 @@ fn plus_path_follows_the_cycle_back_to_the_start() {
             None,
             None,
             100,
+            None,
         )
         .unwrap();
     assert_eq!(got, pairs(&[("a1", "a2"), ("a1", "a3"), ("a1", "a1")]));
@@ -353,6 +378,7 @@ fn star_path_includes_the_start_once() {
             None,
             None,
             100,
+            None,
         )
         .unwrap();
     assert_eq!(got, pairs(&[("a1", "a1"), ("a1", "a2"), ("a1", "a3")]));
@@ -371,6 +397,7 @@ fn inverse_plus_path_with_a_target_class() {
             Some(PREMIUM),
             None,
             100,
+            None,
         )
         .unwrap();
     assert_eq!(got, pairs(&[("a1", "a3")]));
@@ -380,7 +407,17 @@ fn inverse_plus_path_with_a_target_class() {
 fn reachable_from_every_member_of_the_class() {
     let t = crm();
     let got = t
-        .reachable(PREMIUM, None, PARENT, Direction::Out, 1, None, None, 100)
+        .reachable(
+            PREMIUM,
+            None,
+            PARENT,
+            Direction::Out,
+            1,
+            None,
+            None,
+            100,
+            None,
+        )
         .unwrap();
     assert_eq!(got, pairs(&[("a3", "a1"), ("a3", "a2"), ("a3", "a3")]));
 }
@@ -400,11 +437,12 @@ fn target_keys_narrow_the_ends_of_a_path_not_its_route() {
             None,
             Some(&keys(&["a3"])),
             100,
+            None,
         )
         .unwrap();
     assert_eq!(got, pairs(&[("a1", "a3")]));
     let got = t
-        .reachable(ACCOUNT, a1, PARENT, Direction::Out, 0, None, a1, 100)
+        .reachable(ACCOUNT, a1, PARENT, Direction::Out, 0, None, a1, 100, None)
         .unwrap();
     assert_eq!(got, pairs(&[("a1", "a1")]));
     let got = t
@@ -417,6 +455,7 @@ fn target_keys_narrow_the_ends_of_a_path_not_its_route() {
             Some(PREMIUM),
             Some(&keys(&["a1", "a3"])),
             100,
+            None,
         )
         .unwrap();
     assert_eq!(got, pairs(&[("a1", "a3")]));
@@ -435,6 +474,7 @@ fn a_path_over_a_relationship_between_two_key_spaces_is_refused() {
             None,
             None,
             100,
+            None,
         )
         .unwrap_err();
     assert!(matches!(err, TopologyError::NotTransitive { .. }));
@@ -449,6 +489,7 @@ fn a_hop_from_the_wrong_key_space_is_refused() {
             Some(&keys(&["a1"])),
             &[step(CONTACTS, Direction::Out, None)],
             100,
+            None,
         )
         .unwrap_err();
     assert!(matches!(err, TopologyError::StepKeySpace { step: 0, .. }));
@@ -463,6 +504,7 @@ fn a_target_class_in_another_key_space_is_refused() {
             Some(&keys(&["c1"])),
             &[step(CONTACTS, Direction::Out, Some(CONTACT))],
             100,
+            None,
         )
         .unwrap_err();
     assert!(matches!(err, TopologyError::InvalidArgument(_)));
@@ -477,6 +519,7 @@ fn more_rows_than_the_limit_is_refused_not_truncated() {
             Some(&keys(&["c1", "c2", "c3"])),
             &[step(CONTACTS, Direction::Out, None)],
             2,
+            None,
         )
         .unwrap_err();
     assert_eq!(err, TopologyError::LimitExceeded { limit: 2 });
@@ -490,6 +533,7 @@ fn more_rows_than_the_limit_is_refused_not_truncated() {
             None,
             None,
             2,
+            None,
         )
         .unwrap_err();
     assert_eq!(err, TopologyError::LimitExceeded { limit: 2 });
@@ -508,6 +552,7 @@ fn unknown_names_are_refused_by_name() {
             Some(&keys(&["c1"])),
             &[step("urn:c#nope", Direction::Out, None)],
             10,
+            None,
         )
         .unwrap_err();
     assert_eq!(err, TopologyError::UnknownRelationship("urn:c#nope".into()));
@@ -567,7 +612,8 @@ fn a_relationship_with_no_edges_walks_to_nothing() {
             ACCOUNT,
             Some(&keys(&["a1"])),
             &[step(PARENT, Direction::Out, None)],
-            10
+            10,
+            None
         )
         .unwrap()
         .is_empty());
@@ -580,7 +626,8 @@ fn a_relationship_with_no_edges_walks_to_nothing() {
             0,
             None,
             None,
-            10
+            10,
+            None
         )
         .unwrap(),
         pairs(&[("a1", "a1")])
@@ -622,8 +669,14 @@ fn a_relationship_added_in_batches_builds_as_if_added_at_once() {
         whole.relationship_stats(PARENT).unwrap()
     );
     let walk = |t: &Topology| {
-        t.expand(ACCOUNT, None, &[step(PARENT, Direction::Out, None)], 10)
-            .unwrap()
+        t.expand(
+            ACCOUNT,
+            None,
+            &[step(PARENT, Direction::Out, None)],
+            10,
+            None,
+        )
+        .unwrap()
     };
     assert_eq!(walk(&batched), walk(&whole));
 }
@@ -667,9 +720,11 @@ fn expand_columns_is_expand_transposed() {
         ),
     ];
     for (class, start, steps) in walks {
-        let rows = t.expand(class, start.as_deref(), &steps, 100).unwrap();
+        let rows = t
+            .expand(class, start.as_deref(), &steps, 100, None)
+            .unwrap();
         let columns = t
-            .expand_columns(class, start.as_deref(), &steps, 100)
+            .expand_columns(class, start.as_deref(), &steps, 100, None)
             .unwrap();
         assert_eq!(columns.len(), steps.len() + 1);
         let transposed: Vec<Vec<String>> = (0..columns[0].len())
@@ -684,7 +739,8 @@ fn expand_columns_refuses_over_the_limit() {
     let t = crm();
     let steps = [step(CONTACTS, Direction::Out, None)];
     assert_eq!(
-        t.expand_columns(CONTACT, None, &steps, 1).unwrap_err(),
+        t.expand_columns(CONTACT, None, &steps, 1, None)
+            .unwrap_err(),
         TopologyError::LimitExceeded { limit: 1 }
     );
 }
@@ -705,10 +761,12 @@ fn a_three_hop_walk_rebuilds_each_path_from_its_start() {
         &["a3", "a2", "a1", "c2"],
     ]);
     assert_eq!(
-        t.expand(ACCOUNT, Some(&start), &steps, 10).unwrap(),
+        t.expand(ACCOUNT, Some(&start), &steps, 10, None).unwrap(),
         expected
     );
-    let columns = t.expand_columns(ACCOUNT, Some(&start), &steps, 10).unwrap();
+    let columns = t
+        .expand_columns(ACCOUNT, Some(&start), &steps, 10, None)
+        .unwrap();
     assert_eq!(columns[3], ["c3", "c1", "c2"]);
 }
 
@@ -731,6 +789,7 @@ fn reachable_refuses_more_starts_than_the_limit_however_few_pairs() {
             None,
             Some(&to_a3),
             limit,
+            None,
         )
     };
     assert_eq!(
@@ -813,12 +872,22 @@ fn a_malformed_walk_is_refused_for_what_is_wrong_not_for_its_size() {
     let t = crm();
     let nope = [step("urn:c#nope", Direction::Out, None)];
     assert_eq!(
-        t.expand(CONTACT, None, &nope, 1).unwrap_err(),
+        t.expand(CONTACT, None, &nope, 1, None).unwrap_err(),
         TopologyError::UnknownRelationship("urn:c#nope".into())
     );
     assert!(matches!(
-        t.reachable(CONTACT, None, PARENT, Direction::Out, 1, None, None, 1)
-            .unwrap_err(),
+        t.reachable(
+            CONTACT,
+            None,
+            PARENT,
+            Direction::Out,
+            1,
+            None,
+            None,
+            1,
+            None
+        )
+        .unwrap_err(),
         TopologyError::StepKeySpace { .. }
     ));
 }
@@ -834,5 +903,155 @@ fn a_subclass_cycle_is_refused_at_the_first_relationship() {
         b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [])
             .unwrap_err(),
         TopologyError::SubclassCycle(_)
+    ));
+}
+
+#[test]
+fn max_visits_counts_every_neighbour_a_hop_reads() {
+    // Hop 1 reads c1, c2 and c3's one neighbour each (3); hop 2 reads the one
+    // parent of a1, a1 again (bag: two paths), and a3 (3). Six in all.
+    let t = crm();
+    let steps = [
+        step(CONTACTS, Direction::Out, None),
+        step(PARENT, Direction::Out, None),
+    ];
+    let unbounded = t.expand(CONTACT, None, &steps, 100, None).unwrap();
+    assert_eq!(
+        t.expand(CONTACT, None, &steps, 100, Some(6)).unwrap(),
+        unbounded
+    );
+    assert_eq!(
+        t.expand(CONTACT, None, &steps, 100, Some(5)).unwrap_err(),
+        TopologyError::VisitsExceeded { max_visits: 5 }
+    );
+    assert_eq!(
+        t.expand_columns(CONTACT, None, &steps, 100, Some(6))
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        t.expand_columns(CONTACT, None, &steps, 100, Some(5))
+            .unwrap_err(),
+        TopologyError::VisitsExceeded { max_visits: 5 }
+    );
+}
+
+#[test]
+fn max_visits_counts_neighbours_read_whether_or_not_they_land() {
+    // Three neighbours read, one lands: the budget is for reading, not rows.
+    let t = crm();
+    let steps = [landing_on(CONTACTS, Direction::Out, None, &["a3"])];
+    assert_eq!(
+        t.expand(CONTACT, None, &steps, 100, Some(3)).unwrap(),
+        rows(&[&["c3", "a3"]])
+    );
+    assert_eq!(
+        t.expand(CONTACT, None, &steps, 100, Some(2)).unwrap_err(),
+        TopologyError::VisitsExceeded { max_visits: 2 }
+    );
+}
+
+#[test]
+fn a_walk_with_no_hops_makes_no_visits() {
+    let t = crm();
+    assert_eq!(
+        t.expand(ACCOUNT, None, &[], 100, Some(0)).unwrap(),
+        rows(&[&["a1"], &["a2"], &["a3"]])
+    );
+    let steps = [step(CONTACTS, Direction::Out, None)];
+    assert!(t
+        .expand(CONTACT, Some(&[]), &steps, 100, Some(0))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn max_visits_counts_every_node_a_search_visits() {
+    // `+` from a1 round the cycle a1 -> a2 -> a3 -> a1 visits a1 to begin,
+    // then a2, a3 and a1 again, reached for the first time: four. `*` has
+    // already visited a1, so it visits three.
+    let t = crm();
+    let a1 = keys(&["a1"]);
+    let reach = |min_hops, max_visits| {
+        t.reachable(
+            ACCOUNT,
+            Some(&a1),
+            PARENT,
+            Direction::Out,
+            min_hops,
+            None,
+            None,
+            100,
+            max_visits,
+        )
+    };
+    assert_eq!(reach(1, Some(4)).unwrap(), reach(1, None).unwrap());
+    assert_eq!(
+        reach(1, Some(3)).unwrap_err(),
+        TopologyError::VisitsExceeded { max_visits: 3 }
+    );
+    assert_eq!(reach(0, Some(3)).unwrap(), reach(0, None).unwrap());
+    assert_eq!(
+        reach(0, Some(2)).unwrap_err(),
+        TopologyError::VisitsExceeded { max_visits: 2 }
+    );
+}
+
+#[test]
+fn max_visits_counts_across_all_starts_however_few_pairs_land() {
+    // A chain a1 -> a2 -> a3 narrowed to a3: the searches from a1, a2 and a3
+    // visit 3, 2 and 1 nodes for two pairs.
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", ["a1", "a2", "a3"]).unwrap();
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [("a1", "a2"), ("a2", "a3")])
+        .unwrap();
+    let t = b.build().unwrap();
+    let to_a3 = keys(&["a3"]);
+    let reach = |max_visits| {
+        t.reachable(
+            ACCOUNT,
+            None,
+            PARENT,
+            Direction::Out,
+            1,
+            None,
+            Some(&to_a3),
+            100,
+            max_visits,
+        )
+    };
+    assert_eq!(
+        reach(Some(6)).unwrap(),
+        pairs(&[("a1", "a3"), ("a2", "a3")])
+    );
+    assert_eq!(
+        reach(Some(5)).unwrap_err(),
+        TopologyError::VisitsExceeded { max_visits: 5 }
+    );
+}
+
+#[test]
+fn a_malformed_walk_is_refused_for_what_is_wrong_not_for_its_budget() {
+    let t = crm();
+    let nope = [step("urn:c#nope", Direction::Out, None)];
+    assert_eq!(
+        t.expand(CONTACT, None, &nope, 100, Some(0)).unwrap_err(),
+        TopologyError::UnknownRelationship("urn:c#nope".into())
+    );
+    assert!(matches!(
+        t.reachable(
+            ACCOUNT,
+            Some(&keys(&["a1"])),
+            PARENT,
+            Direction::Out,
+            2,
+            None,
+            None,
+            100,
+            Some(0)
+        )
+        .unwrap_err(),
+        TopologyError::InvalidArgument(_)
     ));
 }
