@@ -36,6 +36,8 @@ class Topology:
             tuple[str, str, str | None] | tuple[str, str, str | None, Sequence[str] | None]
         ],
         limit: int,
+        *,
+        max_visits: int | None = None,
     ) -> list[list[str]]: ...
     def expand_columns(
         self,
@@ -45,6 +47,8 @@ class Topology:
             tuple[str, str, str | None] | tuple[str, str, str | None, Sequence[str] | None]
         ],
         limit: int,
+        *,
+        max_visits: int | None = None,
     ) -> list[list[str]]: ...
     def reachable(
         self,
@@ -57,4 +61,5 @@ class Topology:
         target_class: str | None = None,
         target_keys: Sequence[str] | None = None,
         limit: int,
+        max_visits: int | None = None,
     ) -> list[tuple[str, str]]: ...

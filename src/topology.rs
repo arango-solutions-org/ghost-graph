@@ -79,6 +79,31 @@ pub struct Step {
     pub target_keys: Option<Vec<String>>,
 }
 
+/// A walk's work, counted against its `max_visits` budget when it has one.
+/// Over the budget the walk is refused, never cut short with what it has.
+struct Visits {
+    made: usize,
+    max: Option<usize>,
+}
+
+impl Visits {
+    fn new(max: Option<usize>) -> Self {
+        Self { made: 0, max }
+    }
+
+    /// Count `count` more visits, refusing the walk if that passes the budget.
+    /// Called before the work is done, so a refused walk does not do it.
+    fn make(&mut self, count: usize) -> Result<()> {
+        self.made = self.made.saturating_add(count);
+        match self.max {
+            Some(max_visits) if self.made > max_visits => {
+                Err(TopologyError::VisitsExceeded { max_visits })
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// The ids of `keys` in `space`. A key the space does not hold matches nothing.
 fn ids(space: &KeySpace, keys: &[String]) -> RoaringBitmap {
     keys.iter().filter_map(|key| space.id(key)).collect()
@@ -246,16 +271,25 @@ impl Topology {
     /// A chain of fixed hops from `start_keys` of `start_class` (`None`: every
     /// member). Returns one row per path: the start key, then the key reached
     /// at each hop. More than `limit` rows at any hop, the start included, is
-    /// refused, never truncated. The limit bounds the paths a walk holds; a
-    /// hop still reads every neighbour of the paths it extends, landing or not.
+    /// refused, never truncated.
+    ///
+    /// The limit bounds the paths a walk holds, not what it reads: a hop reads
+    /// every neighbour of the paths it extends, landing or not. `max_visits`
+    /// bounds that work: every neighbour a hop reads is a visit, counted over
+    /// all hops (a path at a node of degree d costs d, whatever lands), and a
+    /// walk that would make more is refused with
+    /// [`TopologyError::VisitsExceeded`] before it reads them. `None` sets no
+    /// budget. The budget never changes an answer: a walk returns exactly what
+    /// it would without one, or is refused.
     pub fn expand(
         &self,
         start_class: &str,
         start_keys: Option<&[String]>,
         steps: &[Step],
         limit: usize,
+        max_visits: Option<usize>,
     ) -> Result<Vec<Vec<String>>> {
-        let (columns, spaces) = self.walk(start_class, start_keys, steps, limit)?;
+        let (columns, spaces) = self.walk(start_class, start_keys, steps, limit, max_visits)?;
         let spaces: Vec<&KeySpace> = spaces.iter().map(|space| self.space(space)).collect();
         let rows = columns.first().map_or(0, Vec::len);
         Ok((0..rows)
@@ -272,15 +306,17 @@ impl Topology {
     /// [`Topology::expand`] as columns: one per position in the path, start
     /// first, each holding that position's key for every path in the same
     /// order. Keys are borrowed from the topology rather than copied, and
-    /// there is no container per path.
+    /// there is no container per path. `limit` and `max_visits` bound it as
+    /// they bound `expand`.
     pub fn expand_columns(
         &self,
         start_class: &str,
         start_keys: Option<&[String]>,
         steps: &[Step],
         limit: usize,
+        max_visits: Option<usize>,
     ) -> Result<Vec<Vec<&str>>> {
-        let (columns, spaces) = self.walk(start_class, start_keys, steps, limit)?;
+        let (columns, spaces) = self.walk(start_class, start_keys, steps, limit, max_visits)?;
         Ok(columns
             .into_iter()
             .zip(&spaces)
@@ -299,6 +335,7 @@ impl Topology {
         start_keys: Option<&[String]>,
         steps: &[Step],
         limit: usize,
+        max_visits: Option<usize>,
     ) -> Result<(Vec<Vec<u32>>, Vec<&str>)> {
         let class = self.class(start_class)?;
         let mut spaces: Vec<&str> = vec![&class.key_space];
@@ -326,6 +363,7 @@ impl Topology {
             spaces.push(&end.key_space);
         }
         let starts = self.resolve_start(class, start_keys, limit)?;
+        let mut visits = Visits::new(max_visits);
 
         // Per hop: the ids reached, and for each the path it extends (an index
         // into the previous hop's ids). Columns are built once, at the end.
@@ -335,7 +373,9 @@ impl Topology {
             let mut origin: Vec<usize> = Vec::new();
             let mut next: Vec<u32> = Vec::new();
             for (path, &at) in last.iter().enumerate() {
-                for &neighbor in relationship.neighbors(at, *direction) {
+                let neighbors = relationship.neighbors(at, *direction);
+                visits.make(neighbors.len())?;
+                for &neighbor in neighbors {
                     if lands.contains(neighbor) {
                         if next.len() == limit {
                             return Err(TopologyError::LimitExceeded { limit });
@@ -390,8 +430,17 @@ impl Topology {
     /// start. `target_class` and `target_keys` narrow which ends are returned,
     /// not which nodes the path may pass through. More than `limit` pairs, or
     /// more than `limit` starts, is refused, as `expand` counts its starts.
+    ///
     /// Each start is a search of its own over what it reaches, so the limit
     /// caps the number of searches, not the nodes each one visits.
+    /// `max_visits` caps those: every node a search visits — its start, then
+    /// each node it reaches for the first time, landing or not — is a visit,
+    /// counted across all starts, and a search that would make more is refused
+    /// with [`TopologyError::VisitsExceeded`] before it reads that node's
+    /// neighbours. A `+` path whose start lies on a cycle visits its start
+    /// twice: once to begin, once when the cycle reaches it. `None` sets no
+    /// budget. The budget never changes an answer: the pairs are exactly those
+    /// returned without one, or the walk is refused.
     #[allow(clippy::too_many_arguments)]
     pub fn reachable(
         &self,
@@ -403,6 +452,7 @@ impl Topology {
         target_class: Option<&str>,
         target_keys: Option<&[String]>,
         limit: usize,
+        max_visits: Option<usize>,
     ) -> Result<Vec<(String, String)>> {
         if min_hops > 1 {
             return Err(TopologyError::InvalidArgument(
@@ -463,6 +513,7 @@ impl Topology {
             Ok(())
         };
 
+        let mut visits = Visits::new(max_visits);
         for start in starts {
             let mut visited = RoaringBitmap::new();
             if min_hops == 0 {
@@ -471,6 +522,7 @@ impl Topology {
             }
             let mut queue = VecDeque::from([start]);
             while let Some(node) = queue.pop_front() {
+                visits.make(1)?;
                 for &neighbor in relationship.neighbors(node, direction) {
                     if visited.insert(neighbor) {
                         emit(start, neighbor)?;

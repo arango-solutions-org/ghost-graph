@@ -54,6 +54,22 @@ A walk's `limit` counts its starts as well as its rows (`expand`) or pairs
 (`reachable`), so a whole-class walk on a class larger than the limit is
 refused before it starts.
 
+`limit` bounds what a walk returns and holds, not how much it reads: a hop
+reads every neighbour of the paths it extends, landing or not, and each start
+of `reachable` searches everything it can reach, whether or not it lands on
+`target_keys`. The keyword-only `max_visits` bounds that work: for `expand` and
+`expand_columns`, every neighbour a hop reads, over all hops; for `reachable`,
+every node a search visits (its start, then each node it reaches for the first
+time), over all starts. A walk that would make more visits raises
+`TopologyLimitExceeded` before it reads them. The default, `None`, sets no
+budget. A budget never changes an answer: the walk returns what it would
+without one, or is refused.
+
+```python
+t.reachable("urn:c#Account", None, "urn:c#parentAccount",
+            target_keys=["a3"], limit=1000, max_visits=1_000_000)
+```
+
 Classes and subclass links come before the first relationship, which makes
 class membership final; one added after it is refused. A relationship's pairs
 can then arrive in batches (`extend_relationship`) and build exactly as if
