@@ -13,8 +13,10 @@ Canonical instructions for AI coding agents. `CLAUDE.md` is a symlink to this fi
 - **`CsrLayout::Sorted`, never `Deduplicated`.** That layout also removes
   `(u, u)`, which between two key spaces joins two different entities. Dedupe
   pairs before building.
-- **`graph_builder` is pinned exactly** (`=0.4.2`) and not forked. Changes we
-  need go upstream to neo4j-labs/graph first (ADR-0011 D3).
+- **`graph_builder` and `graph` are pinned exactly** (`=0.4.2`, `=0.3.2`) and
+  not forked. Changes we need go upstream to neo4j-labs/graph first (ADR-0011 D3).
+- **Analytics run within one key space.** A relationship between two key spaces
+  is refused, for the same reason `(u, u)` matters: one id is two entities.
 - **Walk semantics match SPARQL**: `expand` is bag (a row per path),
   `reachable` is set (a pair once). The fabric's equivalence goldens depend on it.
 

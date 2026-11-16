@@ -329,3 +329,178 @@ def test_a_walk_with_a_budget_still_releases_the_gil():
             )
 
     assert _ticks_during(refused) > 0
+
+
+# Analytics: PageRank and weakly connected components (src/analytics.rs).
+
+
+def _accounts(n: int, edges: list[tuple[int, int]]) -> Topology:
+    """One class of n accounts, a{i} with id i, and parentAccount over them."""
+    keys = [f"a{i}" for i in range(n)]
+    b = TopologyBuilder("h", "t")
+    b.add_class(ACCOUNT, "account", keys)
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [(keys[s], keys[o]) for s, o in edges])
+    return b.build()
+
+
+def _reference_page_rank(n: int, edges: list[tuple[int, int]], damping: float = 0.85) -> list[float]:
+    """Power iteration to convergence with ghost-graph's formula: a node with
+    no out-edge passes nothing on (otherwise the usual PageRank)."""
+    edges = sorted(set(edges))
+    out = [0] * n
+    for u, _ in edges:
+        out[u] += 1
+    x = [1.0 / n] * n
+    for _ in range(2000):
+        nxt = [(1.0 - damping) / n] * n
+        for u, v in edges:
+            nxt[v] += damping * x[u] / out[u]
+        x = nxt
+    return x
+
+
+# Every node has an out-edge, a1 a self-loop: the usual PageRank applies.
+WEB = [(0, 1), (0, 2), (1, 1), (1, 2), (2, 0), (3, 2), (3, 4), (4, 3)]
+CONVERGED = {"max_iterations": 500, "tolerance": 0.0}
+
+
+def test_page_rank_matches_the_reference(crm):
+    t = _accounts(5, WEB)
+    ranks, iterations, error = t.page_rank(ACCOUNT, [PARENT], **CONVERGED, limit=10)
+    assert [key for key, _ in ranks] == ["a0", "a1", "a2", "a3", "a4"]
+    assert [score for _, score in ranks] == pytest.approx(_reference_page_rank(5, WEB), rel=1e-4)
+    assert sum(score for _, score in ranks) == pytest.approx(1.0, abs=1e-4)
+    assert iterations == 500
+    assert error >= 0.0
+    # The three-cycle in the CRM fixture is uniform.
+    ranks, _, _ = crm.page_rank(ACCOUNT, [(PARENT, "out")], **CONVERGED, limit=10)
+    assert [score for _, score in ranks] == pytest.approx([1 / 3] * 3, rel=1e-5)
+
+
+# networkx 3.6.1's PageRank of WEB (alpha 0.85, tol 1e-14), computed once:
+# ghost-graph does not depend on networkx, or on the numpy and scipy it needs.
+NETWORKX_WEB = [
+    0.28443677687368285,
+    0.26240979160228733,
+    0.29933738455728476,
+    0.08688845401174783,
+    0.06692759295499745,
+]
+
+
+def test_page_rank_agrees_with_networkx():
+    ranks, _, _ = _accounts(5, WEB).page_rank(ACCOUNT, [PARENT], **CONVERGED, limit=10)
+    assert [score for _, score in ranks] == pytest.approx(NETWORKX_WEB, rel=1e-4)
+    assert _reference_page_rank(5, WEB) == pytest.approx(NETWORKX_WEB, rel=1e-9)
+
+
+def test_page_rank_parameters_and_direction():
+    t = _accounts(2, [(0, 1)])
+    # a0 -> a1: a0 has (1 - d)/N; a1 has no out-edge, so its rank leaks.
+    ranks, _, _ = t.page_rank(ACCOUNT, [PARENT], **CONVERGED, limit=10)
+    assert ranks == [("a0", pytest.approx(0.075, rel=1e-5)), ("a1", pytest.approx(0.13875, rel=1e-5))]
+    ranks, _, _ = t.page_rank(ACCOUNT, [(PARENT, "in")], **CONVERGED, limit=10)
+    assert [s for _, s in ranks] == pytest.approx([0.13875, 0.075], rel=1e-5)
+    ranks, _, _ = t.page_rank(ACCOUNT, [PARENT], damping=0.5, **CONVERGED, limit=10)
+    assert [s for _, s in ranks] == pytest.approx([0.25, 0.375], rel=1e-5)
+    _, iterations, error = t.page_rank(ACCOUNT, [PARENT], max_iterations=1, limit=10)
+    assert iterations == 1 and error > 1e-4
+    _, iterations, error = t.page_rank(ACCOUNT, [PARENT], limit=10)
+    assert iterations < 20 and error < 1e-4
+
+
+def test_connected_components_on_a_disconnected_graph():
+    # a0 -> a1 -> a2 -> a0; a4 -> a3; a5 alone; a6 -> a6.
+    t = _accounts(7, [(0, 1), (1, 2), (2, 0), (4, 3), (6, 6)])
+    assert t.connected_components(ACCOUNT, [PARENT], limit=7) == [
+        ["a0", "a1", "a2"], ["a3", "a4"], ["a5"], ["a6"],
+    ]
+
+
+def test_analytics_over_an_empty_class_and_a_self_loop():
+    b = TopologyBuilder("h", "t")
+    b.add_class(ACCOUNT, "account", ["a1"])
+    b.add_class(PREMIUM, "account", [])
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [("a1", "a1")])
+    t = b.build()
+    assert t.page_rank(PREMIUM, [PARENT], limit=0) == ([], 0, 0.0)
+    assert t.connected_components(PREMIUM, [PARENT], limit=0) == []
+    # One member with a self-loop keeps it: x = 0.15 + 0.85 x.
+    ranks, _, _ = t.page_rank(ACCOUNT, [PARENT], **CONVERGED, limit=1)
+    assert ranks == [("a1", pytest.approx(1.0, rel=1e-4))]
+    assert t.connected_components(ACCOUNT, [PARENT], limit=1) == [["a1"]]
+
+
+def test_analytics_refuse_over_the_limit(crm):
+    with pytest.raises(TopologyLimitExceeded, match="refused, not truncated"):
+        crm.page_rank(ACCOUNT, [PARENT], limit=2)
+    with pytest.raises(TopologyLimitExceeded):
+        crm.connected_components(ACCOUNT, [PARENT], limit=2)
+    assert len(crm.connected_components(ACCOUNT, [PARENT], limit=3)) == 1
+
+
+@pytest.mark.parametrize(
+    "call, message",
+    [
+        (lambda t: t.page_rank(CONTACT, [CONTACTS], limit=10), "key space"),
+        (lambda t: t.connected_components(ACCOUNT, [PARENT, CONTACTS], limit=10), "key space"),
+        (lambda t: t.page_rank(ACCOUNT, [], limit=10), "at least one relationship"),
+        (lambda t: t.page_rank(ACCOUNT, [(PARENT, "both")], limit=10), "direction"),
+        (lambda t: t.page_rank(ACCOUNT, [PARENT], damping=1.0, limit=10), "damping"),
+        (lambda t: t.page_rank(ACCOUNT, [PARENT], max_iterations=0, limit=10), "max_iterations"),
+        (lambda t: t.page_rank(ACCOUNT, [PARENT], tolerance=float("nan"), limit=10), "tolerance"),
+        (lambda t: t.connected_components(ACCOUNT, ["urn:c#nope"], limit=10), "is not registered"),
+    ],
+)
+def test_malformed_analytics_raise_topology_error(crm, call, message):
+    with pytest.raises(TopologyError, match=message) as raised:
+        call(crm)
+    assert not isinstance(raised.value, TopologyLimitExceeded)
+
+
+def test_analytics_arguments_are_checked(crm):
+    with pytest.raises(TypeError):
+        crm.page_rank(ACCOUNT, PARENT, limit=10)  # a str is not a list of relationships
+    with pytest.raises(TypeError):
+        crm.connected_components(ACCOUNT, [(PARENT, "out")], limit=10)
+    with pytest.raises(TypeError):
+        crm.page_rank(ACCOUNT, [PARENT], 0.85, limit=10)  # parameters are keyword-only
+
+
+def _ticks_during(work) -> int:
+    """How often a Python thread ran while `work` did: more than none only if
+    `work` released the GIL."""
+    ticks = 0
+    done = threading.Event()
+
+    def count():
+        nonlocal ticks
+        while not done.is_set():
+            ticks += 1
+
+    counter = threading.Thread(target=count)
+    counter.start()
+    try:
+        before = ticks
+        work()
+        return ticks - before
+    finally:
+        done.set()
+        counter.join()
+
+
+def test_analytics_release_the_gil():
+    n = 200_000
+    t = _accounts(n, [(i, (i * 7 + 1) % n) for i in range(n)] + [(i, (i + 1) % n) for i in range(n)])
+    got: dict = {}
+
+    def rank():
+        got["ranks"] = t.page_rank(ACCOUNT, [PARENT], max_iterations=50, tolerance=0.0, limit=n)
+
+    def components():
+        got["components"] = t.connected_components(ACCOUNT, [PARENT], limit=n)
+
+    assert _ticks_during(rank) > 0
+    assert _ticks_during(components) > 0
+    assert len(got["ranks"][0]) == n
+    assert got["components"] == [[f"a{i}" for i in range(n)]]

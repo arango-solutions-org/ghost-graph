@@ -43,6 +43,17 @@ pub enum TopologyError {
         domain_space: String,
         range_space: String,
     },
+    #[error(
+        "{relationship} runs from key space {domain_space} to {range_space}; \
+         an analytic over a class in key space {key_space} needs relationships \
+         from that key space to itself"
+    )]
+    NotWithinKeySpace {
+        relationship: String,
+        domain_space: String,
+        range_space: String,
+        key_space: String,
+    },
     #[error("the walk would return more than {limit} rows — refused, not truncated")]
     LimitExceeded { limit: usize },
     /// The walk's work budget: neighbours read (`expand`) or nodes searched

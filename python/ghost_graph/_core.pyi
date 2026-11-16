@@ -63,3 +63,16 @@ class Topology:
         limit: int,
         max_visits: int | None = None,
     ) -> list[tuple[str, str]]: ...
+    def page_rank(
+        self,
+        class_iri: str,
+        relationships: Sequence[str | tuple[str, str]],
+        *,
+        damping: float = 0.85,
+        max_iterations: int = 20,
+        tolerance: float = 1e-4,
+        limit: int,
+    ) -> tuple[list[tuple[str, float]], int, float]: ...
+    def connected_components(
+        self, class_iri: str, relationships: Sequence[str], *, limit: int
+    ) -> list[list[str]]: ...
