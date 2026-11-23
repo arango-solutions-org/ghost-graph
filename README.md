@@ -26,8 +26,9 @@ fetches whatever values its answer shows from the sources that own them.
   counted in `relationship_stats`.
 
 The CSR core is [`graph_builder`](https://github.com/neo4j-labs/graph), pinned
-exactly, and PageRank and connected components are the same project's `graph`
-crate, pinned the same way; this crate owns the API above them.
+exactly, and connected components are the same project's `graph` crate, pinned
+the same way; this crate owns the API above them. PageRank is ghost-graph's
+own, so its scores repeat exactly and match the usual PageRank.
 
 ## Use
 
@@ -96,20 +97,19 @@ components = t.connected_components("urn:c#Account", ["urn:c#parentAccount"], li
   join them; that is refused.
 - **PageRank** is directed: a relationship given as its IRI is followed from
   domain to range, or give `(iri, "in")` to reverse it. The defaults are
-  `damping=0.85`, `max_iterations=20`, `tolerance=1e-4` (the `graph` crate's).
-  Scores come back as `(key, score)` in the class's id order, with the
-  iterations run and the last iteration's total change, so a run that stopped
-  at `max_iterations` before converging says so. A node with no out-edge passes
-  its score to nobody: where there is one, the scores sum to less than 1 (where
-  there is none they are networkx's).
+  `damping=0.85`, `max_iterations=20`, `tolerance=1e-4`. Scores come back as
+  `(key, score)` in the class's id order, with the iterations run and the last
+  iteration's total change, so a run that stopped at `max_iterations` before
+  converging says so. They are the usual PageRank (networkx's): a node with no
+  out-edge shares its score with every node, and the scores sum to 1.
 - **Components** are weak (edges followed either way): each is a list of keys
   in id order, components in the order of their first member.
 - **Limits.** Each returns one row per member, so a class with more members
   than `limit` is refused before anything is built.
 - **Determinism.** Keys and their order are fixed by the snapshot. Component
-  membership is exact. PageRank scores repeat exactly for a class of up to
-  16,384 members; above that the `graph` crate updates scores in place from
-  several threads, so low-order digits can differ between runs.
+  membership is exact. PageRank runs on one thread and adds in a fixed order,
+  so the same snapshot and parameters give the same scores bit for bit, and a
+  sort by score gives the same order every run.
 
 Both release the GIL. The graph they run over is built for the call and
 dropped after it: at its peak, while it is built, up to about 24 bytes per
