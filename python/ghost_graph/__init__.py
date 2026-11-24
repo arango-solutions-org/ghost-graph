@@ -21,12 +21,13 @@ where a walk may land to keys a source has already filtered.
 what it reads (neighbours read by ``expand``, nodes searched by ``reachable``).
 Over either, the walk raises ``TopologyLimitExceeded``; it is never truncated.
 
-``page_rank`` and ``connected_components`` run over a class's members and the
-edges of relationships from its key space to itself, and return keys (and
-scores), one row per member::
+``page_rank``, ``connected_components`` and ``shortest_paths`` run over a
+class's members and the edges of relationships from its key space to itself,
+and return keys (with scores, or hop distances and predecessors)::
 
     ranks, iterations, error = t.page_rank(ACCOUNT, [PARENT], limit=1000)
     t.connected_components(ACCOUNT, [PARENT], limit=1000)
+    t.shortest_paths(ACCOUNT, [PARENT], "a1", limit=1000)
 """
 
 from ghost_graph._core import (

@@ -73,6 +73,14 @@ class Topology:
         tolerance: float = 1e-4,
         limit: int,
     ) -> tuple[list[tuple[str, float]], int, float]: ...
+    def shortest_paths(
+        self,
+        class_iri: str,
+        relationships: Sequence[str | tuple[str, str]],
+        source: str,
+        *,
+        limit: int,
+    ) -> list[tuple[str, int, str | None]]: ...
     def connected_components(
         self, class_iri: str, relationships: Sequence[str], *, limit: int
     ) -> list[list[str]]: ...

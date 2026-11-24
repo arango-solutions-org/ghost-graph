@@ -79,12 +79,13 @@ added at once.
 
 ## Analytics
 
-PageRank and weakly connected components run over one class's members and the
-edges of one or more relationships between them (CDF M13 FR-8):
+PageRank, weakly connected components and shortest paths run over one class's
+members and the edges of one or more relationships between them (CDF M13 FR-8):
 
 ```python
 ranks, iterations, error = t.page_rank("urn:c#Account", ["urn:c#parentAccount"], limit=1_000_000)
 components = t.connected_components("urn:c#Account", ["urn:c#parentAccount"], limit=1_000_000)
+paths = t.shortest_paths("urn:c#Account", ["urn:c#parentAccount"], "a1", limit=1_000_000)
 ```
 
 - **Nodes** are every member of the class, including members no edge touches,
@@ -104,16 +105,24 @@ components = t.connected_components("urn:c#Account", ["urn:c#parentAccount"], li
   out-edge shares its score with every node, and the scores sum to 1.
 - **Components** are weak (edges followed either way): each is a list of keys
   in id order, components in the order of their first member.
-- **Limits.** Each returns one row per member, so a class with more members
-  than `limit` is refused before anything is built.
+- **Shortest paths** count hops from one source (edges carry no weight; the
+  tier holds no property values). Each member reached comes back as
+  `(key, distance, parent)` in id order, `parent` being the member before it
+  on a shortest path, the lowest-id one among equals, and `None` for the
+  source. A source that is not a member of the class reaches nothing.
+  Relationships are given as for PageRank.
+- **Limits.** PageRank and components return one row per member, so a class
+  with more members than `limit` is refused before anything is built. Shortest
+  paths refuse once more than `limit` members are reached.
 - **Determinism.** Keys and their order are fixed by the snapshot. Component
-  membership is exact. PageRank runs on one thread and adds in a fixed order,
+  membership is exact, and so are shortest paths. PageRank runs on one thread and adds in a fixed order,
   so the same snapshot and parameters give the same scores bit for bit, and a
   sort by score gives the same order every run.
 
-Both release the GIL. The graph they run over is built for the call and
-dropped after it: at its peak, while it is built, up to about 24 bytes per
-edge.
+All three release the GIL. PageRank and components build the graph they run
+over for the call and drop it after: at its peak, while it is built, up to
+about 24 bytes per edge. Shortest paths read the relationships as held and
+build nothing.
 
 ## Develop
 

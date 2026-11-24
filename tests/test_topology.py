@@ -468,6 +468,26 @@ def test_analytics_over_an_empty_class_and_a_self_loop():
     assert t.connected_components(ACCOUNT, [PARENT], limit=1) == [["a1"]]
 
 
+def test_shortest_paths_count_hops_and_name_a_predecessor(crm):
+    # a0 -> a2 and a0 -> a1 both reach a3; a3 -> a4; a5 is not reached.
+    t = _accounts(6, [(0, 2), (0, 1), (2, 3), (1, 3), (3, 4), (4, 0)])
+    assert t.shortest_paths(ACCOUNT, [PARENT], "a0", limit=10) == [
+        ("a0", 0, None),
+        ("a1", 1, "a0"),
+        ("a2", 1, "a0"),
+        ("a3", 2, "a1"),
+        ("a4", 3, "a3"),
+    ]
+    assert t.shortest_paths(ACCOUNT, [(PARENT, "in")], "a4", limit=10)[0] == ("a0", 3, "a1")
+    assert t.shortest_paths(ACCOUNT, [PARENT], "nope", limit=10) == []
+    with pytest.raises(TopologyLimitExceeded):
+        t.shortest_paths(ACCOUNT, [PARENT], "a0", limit=4)
+    with pytest.raises(TopologyError, match="key space"):
+        crm.shortest_paths(CONTACT, [CONTACTS], "c1", limit=10)
+    with pytest.raises(TypeError):
+        t.shortest_paths(ACCOUNT, [PARENT], "a0", 10)  # limit is keyword-only
+
+
 def test_analytics_refuse_over_the_limit(crm):
     with pytest.raises(TopologyLimitExceeded, match="refused, not truncated"):
         crm.page_rank(ACCOUNT, [PARENT], limit=2)

@@ -1508,3 +1508,164 @@ fn page_rank_over_many_nodes_repeats_exactly_and_matches_the_reference() {
     assert_close(&scores(&first), &want, 1e-9);
     assert!((scores(&first).iter().sum::<f64>() - 1.0).abs() < 1e-9);
 }
+
+// Shortest paths (src/analytics.rs).
+
+fn reached_rows<'a>(reached: &[Reached<'a>]) -> Vec<(&'a str, u32, Option<&'a str>)> {
+    reached
+        .iter()
+        .map(|r| (r.key, r.distance, r.parent))
+        .collect()
+}
+
+#[test]
+fn shortest_paths_count_hops_and_take_the_lowest_id_predecessor() {
+    // a0 -> a2 and a0 -> a1 both reach a3; a3 -> a4; a5 is not reached.
+    let t = accounts(
+        &numbered(6),
+        &[(0, 2), (0, 1), (2, 3), (1, 3), (3, 4), (4, 0)],
+    );
+    let out = [(PARENT, Direction::Out)];
+    let got = t.shortest_paths(ACCOUNT, &out, "a0", 10).unwrap();
+    assert_eq!(
+        reached_rows(&got),
+        [
+            ("a0", 0, None),
+            ("a1", 1, Some("a0")),
+            ("a2", 1, Some("a0")),
+            ("a3", 2, Some("a1")),
+            ("a4", 3, Some("a3")),
+        ]
+    );
+    // `In` follows the edges backwards: a4's predecessors are a3, then a1 and
+    // a2 (a1 the lower), then a0.
+    let back = t
+        .shortest_paths(ACCOUNT, &[(PARENT, Direction::In)], "a4", 10)
+        .unwrap();
+    assert_eq!(
+        reached_rows(&back),
+        [
+            ("a0", 3, Some("a1")),
+            ("a1", 2, Some("a3")),
+            ("a2", 2, Some("a3")),
+            ("a3", 1, Some("a4")),
+            ("a4", 0, None),
+        ]
+    );
+}
+
+#[test]
+fn shortest_paths_match_a_breadth_first_search() {
+    let n = 5_000;
+    let edges = scattered_edges(n, 12_000, 7);
+    let t = accounts(&numbered(n), &edges);
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &(u, v) in &edges {
+        out[u].push(v);
+    }
+    let source = edges[0].0;
+    let mut want = vec![u32::MAX; n];
+    want[source] = 0;
+    let mut queue = std::collections::VecDeque::from([source]);
+    while let Some(u) = queue.pop_front() {
+        for &v in &out[u] {
+            if want[v] == u32::MAX {
+                want[v] = want[u] + 1;
+                queue.push_back(v);
+            }
+        }
+    }
+    let reached = t
+        .shortest_paths(
+            ACCOUNT,
+            &[(PARENT, Direction::Out)],
+            &format!("a{source}"),
+            n,
+        )
+        .unwrap();
+    let index = |key: &str| key[1..].parse::<usize>().unwrap();
+    let got: Vec<(usize, u32)> = reached.iter().map(|r| (index(r.key), r.distance)).collect();
+    let expected: Vec<(usize, u32)> = (0..n)
+        .filter(|&v| want[v] != u32::MAX)
+        .map(|v| (v, want[v]))
+        .collect();
+    assert!(expected.len() > 100);
+    assert_eq!(got, expected);
+    // Each predecessor is the lowest-id node one hop closer with an edge here.
+    for r in &reached {
+        let v = index(r.key);
+        let lowest =
+            (0..n).find(|&u| want[u] != u32::MAX && want[u] + 1 == want[v] && out[u].contains(&v));
+        assert_eq!(r.parent.map(index), lowest, "predecessor of {}", r.key);
+    }
+}
+
+#[test]
+fn shortest_paths_stay_within_the_class_and_its_limit() {
+    let t = crm();
+    let out = [(PARENT, Direction::Out)];
+    // a1 -> a2 -> a3 -> a1 over all accounts.
+    assert_eq!(
+        reached_rows(&t.shortest_paths(ACCOUNT, &out, "a1", 3).unwrap()),
+        [
+            ("a1", 0, None),
+            ("a2", 1, Some("a1")),
+            ("a3", 2, Some("a2"))
+        ]
+    );
+    // PremiumAccount is a3 alone: a3 -> a1 leaves it.
+    assert_eq!(
+        reached_rows(&t.shortest_paths(PREMIUM, &out, "a3", 3).unwrap()),
+        [("a3", 0, None)]
+    );
+    // A third member reached is one more than a limit of 2: refused.
+    assert!(matches!(
+        t.shortest_paths(ACCOUNT, &out, "a1", 2),
+        Err(TopologyError::LimitExceeded { limit: 2 })
+    ));
+    assert!(matches!(
+        t.shortest_paths(ACCOUNT, &out, "a1", 0),
+        Err(TopologyError::LimitExceeded { limit: 0 })
+    ));
+    // A source outside the class, or unknown, reaches nothing.
+    assert!(t.shortest_paths(PREMIUM, &out, "a1", 3).unwrap().is_empty());
+    assert!(t.shortest_paths(ACCOUNT, &out, "zz", 3).unwrap().is_empty());
+    // Between two key spaces is refused, as for every analytic.
+    assert!(matches!(
+        t.shortest_paths(CONTACT, &[(CONTACTS, Direction::Out)], "c1", 3),
+        Err(TopologyError::NotWithinKeySpace { .. })
+    ));
+}
+
+#[test]
+fn shortest_paths_over_two_relationships_use_both() {
+    const MERGED: &str = "urn:c#mergedInto";
+    let keys = numbered(4);
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class(ACCOUNT, "account", keys.iter().map(String::as_str))
+        .unwrap();
+    b.add_relationship(PARENT, ACCOUNT, ACCOUNT, [("a0", "a1"), ("a1", "a2")])
+        .unwrap();
+    b.add_relationship(MERGED, ACCOUNT, ACCOUNT, [("a0", "a2"), ("a3", "a0")])
+        .unwrap();
+    let t = b.build().unwrap();
+    let both = [(PARENT, Direction::Out), (MERGED, Direction::Out)];
+    assert_eq!(
+        reached_rows(&t.shortest_paths(ACCOUNT, &both, "a0", 4).unwrap()),
+        [
+            ("a0", 0, None),
+            ("a1", 1, Some("a0")),
+            ("a2", 1, Some("a0"))
+        ]
+    );
+    let mixed = [(PARENT, Direction::Out), (MERGED, Direction::In)];
+    assert_eq!(
+        reached_rows(&t.shortest_paths(ACCOUNT, &mixed, "a0", 4).unwrap()),
+        [
+            ("a0", 0, None),
+            ("a1", 1, Some("a0")),
+            ("a2", 2, Some("a1")),
+            ("a3", 1, Some("a0")),
+        ]
+    );
+}
