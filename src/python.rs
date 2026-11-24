@@ -344,9 +344,11 @@ impl PyTopology {
     /// between them, each a relationship IRI (followed from domain to range)
     /// or `(iri, "out" | "in")`. Returns `(ranks, iterations, error)`: a
     /// `(key, score)` per member in the class's id order, the iterations run,
-    /// and the last iteration's total change in scores. A node with no
-    /// out-edge passes its score to nobody, so then the scores sum to less
-    /// than 1. More than `limit` members raises `TopologyLimitExceeded`.
+    /// and the last iteration's total change in scores. The scores are the
+    /// usual PageRank (networkx's): a node with no out-edge shares its score
+    /// with every node, so they sum to 1. The same snapshot and parameters
+    /// give the same scores on every run. More than `limit` members raises
+    /// `TopologyLimitExceeded`.
     #[pyo3(signature = (class_iri, relationships, *, damping = PageRankParams::default().damping, max_iterations = PageRankParams::default().max_iterations, tolerance = PageRankParams::default().tolerance, limit))]
     #[allow(clippy::too_many_arguments)]
     fn page_rank(
@@ -354,7 +356,7 @@ impl PyTopology {
         py: Python<'_>,
         class_iri: &str,
         relationships: Vec<PyAnalysed>,
-        damping: f32,
+        damping: f64,
         max_iterations: usize,
         tolerance: f64,
         limit: usize,
@@ -382,7 +384,7 @@ impl PyTopology {
             let ranks = rank
                 .ranks
                 .into_iter()
-                .map(|(key, score)| (key.to_owned(), f64::from(score)))
+                .map(|(key, score)| (key.to_owned(), score))
                 .collect();
             Ok((ranks, rank.iterations, rank.error))
         })

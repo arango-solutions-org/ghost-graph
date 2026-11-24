@@ -344,22 +344,23 @@ def _accounts(n: int, edges: list[tuple[int, int]]) -> Topology:
 
 
 def _reference_page_rank(n: int, edges: list[tuple[int, int]], damping: float = 0.85) -> list[float]:
-    """Power iteration to convergence with ghost-graph's formula: a node with
-    no out-edge passes nothing on (otherwise the usual PageRank)."""
+    """The usual PageRank (networkx's) by power iteration to convergence: a
+    node with no out-edge shares its score with every node."""
     edges = sorted(set(edges))
     out = [0] * n
     for u, _ in edges:
         out[u] += 1
     x = [1.0 / n] * n
     for _ in range(2000):
-        nxt = [(1.0 - damping) / n] * n
+        dangling = sum(x[u] for u in range(n) if out[u] == 0)
+        nxt = [(1.0 - damping) / n + damping * dangling / n] * n
         for u, v in edges:
             nxt[v] += damping * x[u] / out[u]
         x = nxt
     return x
 
 
-# Every node has an out-edge, a1 a self-loop: the usual PageRank applies.
+# Every node has an out-edge, a1 a self-loop.
 WEB = [(0, 1), (0, 2), (1, 1), (1, 2), (2, 0), (3, 2), (3, 4), (4, 3)]
 CONVERGED = {"max_iterations": 500, "tolerance": 0.0}
 
@@ -388,21 +389,57 @@ NETWORKX_WEB = [
 ]
 
 
+# a2, a4 and a5 have no out-edge (a5 no edge at all), so their rank is shared
+# with every node; networkx 3.6.1's PageRank (alpha 0.85, tol 1e-14).
+DANGLING = [(0, 1), (0, 2), (1, 2), (3, 0), (3, 4), (1, 3)]
+NETWORKX_DANGLING = [
+    0.16666666666666666,
+    0.16666666666666666,
+    0.2375,
+    0.16666666666666666,
+    0.16666666666666666,
+    0.09583333333333333,
+]
+
+
 def test_page_rank_agrees_with_networkx():
     ranks, _, _ = _accounts(5, WEB).page_rank(ACCOUNT, [PARENT], **CONVERGED, limit=10)
-    assert [score for _, score in ranks] == pytest.approx(NETWORKX_WEB, rel=1e-4)
+    assert [score for _, score in ranks] == pytest.approx(NETWORKX_WEB, rel=1e-9)
     assert _reference_page_rank(5, WEB) == pytest.approx(NETWORKX_WEB, rel=1e-9)
+
+
+def test_page_rank_agrees_with_networkx_where_a_node_has_no_out_edge():
+    ranks, _, _ = _accounts(6, DANGLING).page_rank(ACCOUNT, [PARENT], **CONVERGED, limit=10)
+    assert [score for _, score in ranks] == pytest.approx(NETWORKX_DANGLING, rel=1e-9)
+    assert sum(score for _, score in ranks) == pytest.approx(1.0, abs=1e-12)
+    assert _reference_page_rank(6, DANGLING) == pytest.approx(NETWORKX_DANGLING, rel=1e-9)
+
+
+def test_page_rank_repeats_exactly():
+    # Large enough that `graph` 0.3.2's PageRank, used before, ran on several
+    # threads and could change its scores run to run (CDF #398).
+    n = 20_000
+    edges = [(i, (i * 7919 + 1) % n) for i in range(0, n, 2)] + [(i, (i + 1) % n) for i in range(n // 3)]
+    t = _accounts(n, edges)
+    runs = [t.page_rank(ACCOUNT, [PARENT], max_iterations=50, limit=n) for _ in range(3)]
+    assert runs[0] == runs[1] == runs[2]
+    top = sorted(runs[0][0], key=lambda r: (-r[1], r[0]))[:10]
+    assert top == sorted(runs[2][0], key=lambda r: (-r[1], r[0]))[:10]
 
 
 def test_page_rank_parameters_and_direction():
     t = _accounts(2, [(0, 1)])
-    # a0 -> a1: a0 has (1 - d)/N; a1 has no out-edge, so its rank leaks.
+    # a0 -> a1, and a1, with no out-edge, shares its rank with both:
+    # x0 = 0.075 + 0.425 x1 and x0 + x1 = 1 (networkx agrees).
+    x0 = 0.5 / 1.425
     ranks, _, _ = t.page_rank(ACCOUNT, [PARENT], **CONVERGED, limit=10)
-    assert ranks == [("a0", pytest.approx(0.075, rel=1e-5)), ("a1", pytest.approx(0.13875, rel=1e-5))]
+    assert ranks == [("a0", pytest.approx(x0, rel=1e-12)), ("a1", pytest.approx(1 - x0, rel=1e-12))]
+    assert x0 == pytest.approx(0.3508771929824535, rel=1e-12)
     ranks, _, _ = t.page_rank(ACCOUNT, [(PARENT, "in")], **CONVERGED, limit=10)
-    assert [s for _, s in ranks] == pytest.approx([0.13875, 0.075], rel=1e-5)
+    assert [s for _, s in ranks] == pytest.approx([1 - x0, x0], rel=1e-12)
+    # damping 0.5: x0 = 0.25 + 0.25 x1, so x0 = 0.4.
     ranks, _, _ = t.page_rank(ACCOUNT, [PARENT], damping=0.5, **CONVERGED, limit=10)
-    assert [s for _, s in ranks] == pytest.approx([0.25, 0.375], rel=1e-5)
+    assert [s for _, s in ranks] == pytest.approx([0.4, 0.6], rel=1e-12)
     _, iterations, error = t.page_rank(ACCOUNT, [PARENT], max_iterations=1, limit=10)
     assert iterations == 1 and error > 1e-4
     _, iterations, error = t.page_rank(ACCOUNT, [PARENT], limit=10)

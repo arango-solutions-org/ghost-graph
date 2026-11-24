@@ -1080,10 +1080,10 @@ fn numbered(n: usize) -> Vec<String> {
     (0..n).map(|i| format!("a{i}")).collect()
 }
 
-/// PageRank by power iteration in f64, run to convergence, with the formula
-/// `graph` uses: `(1 - d)/N` plus `d` times each in-neighbour's score over its
-/// out-degree, a node with no out-edge passing nothing on. A graph with no such
-/// node gives the usual PageRank (networkx's).
+/// The usual PageRank (networkx's) by power iteration in f64, run to
+/// convergence, written plainly: `(1 - d)/N` plus `d` times each in-neighbour's
+/// score over its out-degree, plus `d/N` times the score of the nodes with no
+/// out-edge, which they share with every node.
 fn reference_page_rank(n: usize, edges: &[(usize, usize)], damping: f64) -> Vec<f64> {
     let mut edges = edges.to_vec();
     edges.sort_unstable();
@@ -1094,7 +1094,8 @@ fn reference_page_rank(n: usize, edges: &[(usize, usize)], damping: f64) -> Vec<
     }
     let mut x = vec![1.0 / n as f64; n];
     for _ in 0..2000 {
-        let mut next = vec![(1.0 - damping) / n as f64; n];
+        let dangling: f64 = (0..n).filter(|&u| out[u] == 0).map(|u| x[u]).sum();
+        let mut next = vec![(1.0 - damping) / n as f64 + damping * dangling / n as f64; n];
         for &(u, v) in &edges {
             next[v] += damping * x[u] / out[u] as f64;
         }
@@ -1112,7 +1113,7 @@ fn converged() -> PageRankParams {
 }
 
 fn scores(rank: &PageRank<'_>) -> Vec<f64> {
-    rank.ranks.iter().map(|&(_, s)| f64::from(s)).collect()
+    rank.ranks.iter().map(|&(_, s)| s).collect()
 }
 
 fn assert_close(got: &[f64], want: &[f64], tolerance: f64) {
@@ -1161,29 +1162,51 @@ fn page_rank_matches_the_reference_where_every_node_has_an_out_edge() {
 }
 
 #[test]
-fn page_rank_leaks_the_rank_of_a_node_with_no_out_edge() {
-    // a0 -> a1: a0 gets (1 - d)/2 = 0.075, a1 that plus 0.85 * 0.075.
+fn page_rank_shares_the_rank_of_a_node_with_no_out_edge() {
+    // a0 -> a1, and a1 shares its rank with both: x0 = 0.075 + 0.425 x1 and
+    // x0 + x1 = 1, so x0 = 0.5 / 1.425 (networkx gives the same).
     let t = accounts(&numbered(2), &[(0, 1)]);
+    let x0 = 0.5 / 1.425;
     let rank = t
         .page_rank(ACCOUNT, &[(PARENT, Direction::Out)], converged(), 10)
         .unwrap();
-    assert_close(&scores(&rank), &[0.075, 0.13875], 1e-5);
+    assert_close(&scores(&rank), &[x0, 1.0 - x0], 1e-12);
+    assert_close(
+        &scores(&rank),
+        &reference_page_rank(2, &[(0, 1)], 0.85),
+        1e-12,
+    );
     // `In` turns the edge round.
     let rank = t
         .page_rank(ACCOUNT, &[(PARENT, Direction::In)], converged(), 10)
         .unwrap();
-    assert_close(&scores(&rank), &[0.13875, 0.075], 1e-5);
+    assert_close(&scores(&rank), &[1.0 - x0, x0], 1e-12);
+}
+
+#[test]
+fn page_rank_matches_the_reference_with_nodes_that_have_no_out_edge() {
+    // a2, a4 and a5 have no out-edge; a5 no edge at all.
+    let keys = numbered(6);
+    let edges = [(0, 1), (0, 2), (1, 2), (3, 0), (3, 4), (1, 3)];
+    let t = accounts(&keys, &edges);
+    let rank = t
+        .page_rank(ACCOUNT, &[(PARENT, Direction::Out)], converged(), 10)
+        .unwrap();
+    assert_close(&scores(&rank), &reference_page_rank(6, &edges, 0.85), 1e-12);
+    assert!((scores(&rank).iter().sum::<f64>() - 1.0).abs() < 1e-12);
 }
 
 #[test]
 fn page_rank_counts_members_no_edge_touches() {
-    // a0 <-> a1, and a2 alone: N is 3, so a2 gets 0.15/3 and a0, a1 get
-    // 0.05 / 0.15 each.
+    // a0 <-> a1, and a2 alone: N is 3, and a2 shares its rank with all
+    // three, so x2 = 0.05 + 0.85 x2 / 3 and a0, a1 split the rest.
     let t = accounts(&numbered(3), &[(0, 1), (1, 0)]);
     let rank = t
         .page_rank(ACCOUNT, &[(PARENT, Direction::Out)], converged(), 10)
         .unwrap();
-    assert_close(&scores(&rank), &[1.0 / 3.0, 1.0 / 3.0, 0.05], 1e-5);
+    let x2 = 0.05 / (1.0 - 0.85 / 3.0);
+    let x0 = (1.0 - x2) / 2.0;
+    assert_close(&scores(&rank), &[x0, x0, x2], 1e-12);
 }
 
 #[test]
@@ -1202,14 +1225,15 @@ fn a_self_loop_is_kept() {
 
 #[test]
 fn page_rank_runs_over_the_subgraph_a_class_induces() {
-    // PremiumAccount is a3 alone: a3 -> a1 leaves it, so a3 has no edge.
+    // PremiumAccount is a3 alone: a3 -> a1 leaves it, so a3 has no edge and,
+    // the only node, keeps all the rank.
     let t = crm();
     let rank = t
         .page_rank(PREMIUM, &[(PARENT, Direction::Out)], converged(), 10)
         .unwrap();
     assert_eq!(rank.ranks.len(), 1);
     assert_eq!(rank.ranks[0].0, "a3");
-    assert_close(&scores(&rank), &[0.15], 1e-5);
+    assert_close(&scores(&rank), &[1.0], 1e-12);
     assert_eq!(
         t.connected_components(PREMIUM, &[PARENT], 10).unwrap(),
         [["a3"]]
@@ -1353,9 +1377,10 @@ fn analytics_over_an_empty_class_or_no_edges() {
         .connected_components(PREMIUM, &[PARENT], 0)
         .unwrap()
         .is_empty());
-    // No edges: every member is its own component, and ranks (1 - d)/N.
+    // No edges: every member is its own component, and every rank is shared
+    // with every member, so each is 1/N.
     let rank = t.page_rank(ACCOUNT, &out, converged(), 10).unwrap();
-    assert_close(&scores(&rank), &[0.075, 0.075], 1e-5);
+    assert_close(&scores(&rank), &[0.5, 0.5], 1e-12);
     assert_eq!(
         t.connected_components(ACCOUNT, &[PARENT], 10).unwrap(),
         [["a1"], ["a2"]]
@@ -1443,12 +1468,13 @@ fn connected_components_match_a_union_find_over_many_chunks() {
 }
 
 #[test]
-fn page_rank_over_many_chunks_matches_the_reference() {
-    // Above 16,384 nodes `graph` runs PageRank on several threads: the keys
-    // and their order are the same every run, and the scores agree with the
-    // reference to well within f32.
+fn page_rank_over_many_nodes_repeats_exactly_and_matches_the_reference() {
+    // Above 16,384 nodes `graph` 0.3.2's PageRank ran on several threads and
+    // its scores changed run to run (CDF #398). Ours must give the same scores
+    // bit for bit, and so the same order when sorted by score. Scattered edges
+    // alone leave many nodes with no out-edge, whose rank is shared.
     let n = 20_000;
-    let mut edges: Vec<(usize, usize)> = (0..n).map(|i| (i, (i + 1) % n)).collect();
+    let mut edges: Vec<(usize, usize)> = (0..n / 2).map(|i| (i, (i + 1) % n)).collect();
     edges.extend(scattered_edges(n, 40_000, 42));
     let keys = numbered(n);
     let t = accounts(&keys, &edges);
@@ -1467,7 +1493,18 @@ fn page_rank_over_many_chunks_matches_the_reference() {
         keys.iter().map(String::as_str).collect::<Vec<_>>()
     );
     assert_eq!(order(&first), order(&again));
+    let bits =
+        |r: &PageRank<'_>| -> Vec<u64> { r.ranks.iter().map(|&(_, s)| s.to_bits()).collect() };
+    assert_eq!(bits(&first), bits(&again));
     let want = reference_page_rank(n, &edges, 0.85);
-    assert_close(&scores(&first), &want, 1e-3);
-    assert_close(&scores(&again), &want, 1e-3);
+    assert!(
+        edges
+            .iter()
+            .map(|&(u, _)| u)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            < n
+    );
+    assert_close(&scores(&first), &want, 1e-9);
+    assert!((scores(&first).iter().sum::<f64>() - 1.0).abs() < 1e-9);
 }

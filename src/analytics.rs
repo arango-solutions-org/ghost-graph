@@ -1,9 +1,12 @@
 //! Topology analytics (CDF M13 FR-8): PageRank and weakly connected components
 //! over the edges of one or more relationships held in a [`Topology`].
 //!
-//! The algorithms are neo4j-labs/graph's (`graph`, pinned exactly beside
-//! `graph_builder`, ADR-0011 D3). This module chooses the graph they run over
-//! and turns their ids back into keys; it changes nothing in how they compute.
+//! Connected components are neo4j-labs/graph's (`graph`, pinned exactly beside
+//! `graph_builder`, ADR-0011 D3). PageRank is ghost-graph's own (CDF #398):
+//! `graph` 0.3.2's PageRank is not repeatable run to run above 16,384 nodes and
+//! loses the rank of a node with no out-edge, and we work around the crates in
+//! our own code rather than change them. This module chooses the graph both
+//! run over and turns their ids back into keys.
 //!
 //! **The graph.** An analytic names a class and the relationships to run over.
 //! Its nodes are the class's members, every one of them, including members no
@@ -27,26 +30,25 @@
 //! **Determinism.** Keys come back in the class's id order (the order its key
 //! space first saw them), and components in the order of their first member,
 //! so the same snapshot gives the same keys in the same order. Component
-//! membership is exact. PageRank scores are exactly repeatable for a class of
-//! at most 16,384 members; above that, `graph` 0.3.2 updates scores in place
-//! from several threads at once, so two runs can differ slightly in their
-//! scores, each as close to convergence as its tolerance and iterations allow.
+//! membership is exact. PageRank runs on one thread and adds in a fixed order,
+//! so the same snapshot and parameters give bit-for-bit the same scores, and a
+//! caller that sorts by score gets the same order every run.
 
 use graph::prelude::{
-    page_rank, wcc_afforest_dss, Components, CsrLayout, DirectedCsrGraph, DirectedNeighbors, Graph,
-    GraphBuilder, PageRankConfig, WccConfig,
+    wcc_afforest_dss, Components, CsrLayout, DirectedCsrGraph, DirectedDegrees, DirectedNeighbors,
+    Graph, GraphBuilder, WccConfig,
 };
 
 use crate::error::{Result, TopologyError};
 use crate::topology::{Class, Direction, Relationship, Topology};
 
-/// PageRank's parameters. The defaults are `graph`'s own, which are also
-/// Neo4j Graph Data Science's damping and iteration count.
+/// PageRank's parameters. The defaults are Neo4j Graph Data Science's damping
+/// and iteration count, and the tolerance `graph` used.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageRankParams {
     /// The probability a random surfer follows an edge rather than jumps to
     /// any node: in `[0, 1)`. Default 0.85.
-    pub damping: f32,
+    pub damping: f64,
     /// The most iterations to run: at least 1. Default 20.
     pub max_iterations: usize,
     /// Stop once an iteration changes the scores by less than this in total
@@ -57,9 +59,9 @@ pub struct PageRankParams {
 impl Default for PageRankParams {
     fn default() -> Self {
         Self {
-            damping: PageRankConfig::DEFAULT_DAMPING_FACTOR,
-            max_iterations: PageRankConfig::DEFAULT_MAX_ITERATIONS,
-            tolerance: PageRankConfig::DEFAULT_TOLERANCE,
+            damping: 0.85,
+            max_iterations: 20,
+            tolerance: 1e-4,
         }
     }
 }
@@ -91,7 +93,7 @@ impl PageRankParams {
 /// how the iteration ended.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageRank<'a> {
-    pub ranks: Vec<(&'a str, f32)>,
+    pub ranks: Vec<(&'a str, f64)>,
     /// Iterations run. Equal to `max_iterations` with `error` at or above the
     /// tolerance means the scores had not converged; that is reported, not
     /// refused, since the iterations asked for were all run.
@@ -105,12 +107,13 @@ impl Topology {
     /// between them. Each relationship is followed `Out` (domain to range: an
     /// edge's subject passes rank to its object) or `In` (the reverse).
     ///
-    /// Scores are `graph` 0.3.2's: each node starts at `1/N` and gets
-    /// `(1 - damping)/N` plus `damping` times its in-neighbours' scores, each
-    /// divided by that neighbour's out-degree. A node with no out-edge passes
-    /// its score to nobody, so where there is one the scores sum to less than
-    /// 1; where every node has an out-edge they converge to the usual
-    /// PageRank (networkx's, for one). More than `limit` members is refused.
+    /// The usual PageRank (networkx's, for one): each node starts at `1/N` and
+    /// gets `(1 - damping)/N`, plus `damping` times its in-neighbours' scores
+    /// each divided by that neighbour's out-degree, plus `damping/N` times the
+    /// total score of the nodes with no out-edge, which share theirs with
+    /// every node. The scores sum to 1. It runs on one thread in f64 and adds
+    /// in a fixed order, so the same snapshot and parameters give the same
+    /// scores bit for bit. More than `limit` members is refused.
     pub fn page_rank(
         &self,
         class_iri: &str,
@@ -122,7 +125,7 @@ impl Topology {
         let relationships = self.analysed(class, relationships)?;
         params.check()?;
         let members = admit(class, limit)?;
-        let ranks = |scores: &[f32]| -> Vec<(&str, f32)> {
+        let ranks = |scores: &[f64]| -> Vec<(&str, f64)> {
             let space = self.space(&class.key_space);
             class
                 .members
@@ -138,8 +141,7 @@ impl Topology {
                 error: 0.0,
             });
         };
-        let config = PageRankConfig::new(params.max_iterations, params.tolerance, params.damping);
-        let (scores, iterations, error) = page_rank(&graph, config);
+        let (scores, iterations, error) = power_iteration(&graph, params);
         Ok(PageRank {
             ranks: ranks(&scores),
             iterations,
@@ -284,4 +286,55 @@ fn induced(
             .node_values(vec![(); members as usize])
             .build(),
     )
+}
+
+/// PageRank by power iteration over `graph`, from `1/N` everywhere, until an
+/// iteration changes the scores by less than the tolerance in total or the
+/// iterations run out. Returns the scores, the iterations run and the last
+/// iteration's total change.
+///
+/// Each node pulls from its in-neighbours in their sorted order, and the rank
+/// of the nodes with no out-edge is summed in node order, so every addition
+/// happens in the same order on every run.
+fn power_iteration(
+    graph: &DirectedCsrGraph<u32>,
+    params: PageRankParams,
+) -> (Vec<f64>, usize, f64) {
+    let n = graph.node_count() as usize;
+    let damping = params.damping;
+    let base = (1.0 - damping) / n as f64;
+    let out_degree: Vec<u32> = (0..n as u32).map(|v| graph.out_degree(v)).collect();
+    let mut scores = vec![1.0 / n as f64; n];
+    let mut next = vec![0.0; n];
+    // A node's score over its out-degree, what each out-edge carries.
+    let mut share = vec![0.0; n];
+    let (mut iterations, mut error) = (0, 0.0);
+    while iterations < params.max_iterations {
+        let mut dangling = 0.0;
+        for v in 0..n {
+            if out_degree[v] == 0 {
+                share[v] = 0.0;
+                dangling += scores[v];
+            } else {
+                share[v] = scores[v] / f64::from(out_degree[v]);
+            }
+        }
+        let teleport = base + damping * dangling / n as f64;
+        for (v, slot) in next.iter_mut().enumerate() {
+            let pulled: f64 = graph
+                .in_neighbors(v as u32)
+                .as_slice()
+                .iter()
+                .map(|&u| share[u as usize])
+                .sum();
+            *slot = teleport + damping * pulled;
+        }
+        error = scores.iter().zip(&next).map(|(a, b)| (a - b).abs()).sum();
+        std::mem::swap(&mut scores, &mut next);
+        iterations += 1;
+        if error < params.tolerance {
+            break;
+        }
+    }
+    (scores, iterations, error)
 }

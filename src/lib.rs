@@ -9,10 +9,10 @@
 //!
 //! The CSR core is `graph_builder` (neo4j-labs/graph), pinned exactly; this
 //! crate owns the API above it, so the core can be replaced without touching a
-//! caller (ADR-0011 D3). PageRank and weakly connected components over a
-//! class's members ([`Topology::page_rank`],
-//! [`Topology::connected_components`]) are the same project's `graph` crate,
-//! pinned the same way.
+//! caller (ADR-0011 D3). Weakly connected components over a class's members
+//! ([`Topology::connected_components`]) are the same project's `graph` crate,
+//! pinned the same way; PageRank ([`Topology::page_rank`]) is ghost-graph's
+//! own, so its scores repeat exactly and match the usual PageRank.
 
 mod analytics;
 mod builder;
