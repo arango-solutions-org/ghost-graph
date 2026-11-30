@@ -1,12 +1,15 @@
-//! Topology analytics (CDF M13 FR-8): PageRank and weakly connected components
-//! over the edges of one or more relationships held in a [`Topology`].
+//! Topology analytics (CDF M13 FR-8): PageRank, weakly connected components and
+//! single-source shortest paths over the edges of one or more relationships
+//! held in a [`Topology`].
 //!
 //! Connected components are neo4j-labs/graph's (`graph`, pinned exactly beside
 //! `graph_builder`, ADR-0011 D3). PageRank is ghost-graph's own (CDF #398):
 //! `graph` 0.3.2's PageRank is not repeatable run to run above 16,384 nodes and
 //! loses the rank of a node with no out-edge, and we work around the crates in
 //! our own code rather than change them. This module chooses the graph both
-//! run over and turns their ids back into keys.
+//! run over and turns their ids back into keys. Shortest paths are a
+//! breadth-first search of ghost-graph's own over the same graph, read from
+//! the relationships directly rather than built.
 //!
 //! **The graph.** An analytic names a class and the relationships to run over.
 //! Its nodes are the class's members, every one of them, including members no
@@ -23,14 +26,16 @@
 //! is built, it takes up to about 24 bytes per edge. No property value is read
 //! or returned: results are keys, and for PageRank a score per key.
 //!
-//! **Admission.** An analytic returns one row per member of its class, so a
-//! class with more members than `limit` is refused before anything is built,
-//! never truncated.
+//! **Admission.** PageRank and components return one row per member of their
+//! class, so a class with more members than `limit` is refused before anything
+//! is built, never truncated. Shortest paths return a row per member reached,
+//! and more than `limit` of those is refused.
 //!
 //! **Determinism.** Keys come back in the class's id order (the order its key
 //! space first saw them), and components in the order of their first member,
 //! so the same snapshot gives the same keys in the same order. Component
-//! membership is exact. PageRank runs on one thread and adds in a fixed order,
+//! membership is exact. A shortest path's predecessor is the lowest-id one
+//! among equals. PageRank runs on one thread and adds in a fixed order,
 //! so the same snapshot and parameters give bit-for-bit the same scores, and a
 //! caller that sorts by score gets the same order every run.
 
@@ -38,6 +43,8 @@ use graph::prelude::{
     wcc_afforest_dss, Components, CsrLayout, DirectedCsrGraph, DirectedDegrees, DirectedNeighbors,
     Graph, GraphBuilder, WccConfig,
 };
+
+use std::collections::BTreeMap;
 
 use crate::error::{Result, TopologyError};
 use crate::topology::{Class, Direction, Relationship, Topology};
@@ -100,6 +107,16 @@ pub struct PageRank<'a> {
     pub iterations: usize,
     /// The total absolute change in scores made by the last iteration.
     pub error: f64,
+}
+
+/// A member a shortest-path search reached: its key, its distance in hops
+/// from the source, and the member before it on a shortest path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reached<'a> {
+    pub key: &'a str,
+    pub distance: u32,
+    /// `None` for the source itself.
+    pub parent: Option<&'a str>,
 }
 
 impl Topology {
@@ -188,6 +205,75 @@ impl Topology {
             components[number[root] as usize].push(space.key(id));
         }
         Ok(components)
+    }
+
+    /// Shortest paths by hop count from `source` to every member of
+    /// `class_iri` it reaches over the edges of `relationships` between the
+    /// class's members, each followed `Out` or `In` as for PageRank. Edges
+    /// carry no weight: the tier holds no property values (M13 FR-8; a
+    /// weighted path stays on `assembled`).
+    ///
+    /// Each member reached is a [`Reached`] row: its key, its distance in
+    /// hops, and the member before it on a shortest path (`None` for the
+    /// source, at distance 0). Where several members at the distance before
+    /// could precede it, the predecessor is the one with the lowest id, so
+    /// the same snapshot gives the same paths. Rows come in the class's id
+    /// order. A `source` that is not a member of the class reaches nothing,
+    /// as a walk from it would. More than `limit` members reached is refused.
+    pub fn shortest_paths(
+        &self,
+        class_iri: &str,
+        relationships: &[(&str, Direction)],
+        source: &str,
+        limit: usize,
+    ) -> Result<Vec<Reached<'_>>> {
+        let class = self.class(class_iri)?;
+        let relationships = self.analysed(class, relationships)?;
+        let space = self.space(&class.key_space);
+        let Some(start) = space.id(source).filter(|&id| class.members.contains(id)) else {
+            return Ok(Vec::new());
+        };
+        // Distance and predecessor by id, for the members reached; one more
+        // than `limit` is refused before it is added.
+        let mut reached: BTreeMap<u32, (u32, Option<u32>)> = BTreeMap::new();
+        let admit = |reached: &BTreeMap<u32, (u32, Option<u32>)>| {
+            if reached.len() < limit {
+                Ok(())
+            } else {
+                Err(TopologyError::LimitExceeded { limit })
+            }
+        };
+        admit(&reached)?;
+        reached.insert(start, (0, None));
+        // Level by level, each level in id order: the first member of a level
+        // to reach a node is its lowest-id predecessor at that distance.
+        let mut level = vec![start];
+        let mut distance = 0;
+        while !level.is_empty() {
+            distance += 1;
+            let mut next = Vec::new();
+            for &node in &level {
+                for &(relationship, direction) in &relationships {
+                    for &neighbor in relationship.neighbors(node, direction) {
+                        if class.members.contains(neighbor) && !reached.contains_key(&neighbor) {
+                            admit(&reached)?;
+                            reached.insert(neighbor, (distance, Some(node)));
+                            next.push(neighbor);
+                        }
+                    }
+                }
+            }
+            next.sort_unstable();
+            level = next;
+        }
+        Ok(reached
+            .into_iter()
+            .map(|(id, (distance, parent))| Reached {
+                key: space.key(id),
+                distance,
+                parent: parent.map(|p| space.key(p)),
+            })
+            .collect())
     }
 
     /// The relationships an analytic over `class` runs on, each known and

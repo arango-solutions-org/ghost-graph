@@ -155,6 +155,18 @@ enum PyAnalysed {
     Directed(String, String),
 }
 
+/// Each relationship an analytic runs over with its direction, `out` where
+/// Python gave the IRI alone.
+fn directed(relationships: Vec<PyAnalysed>) -> crate::Result<Vec<(String, Direction)>> {
+    relationships
+        .into_iter()
+        .map(|r| match r {
+            PyAnalysed::Plain(iri) => Ok((iri, Direction::Out)),
+            PyAnalysed::Directed(iri, direction) => Ok((iri, Direction::parse(&direction)?)),
+        })
+        .collect()
+}
+
 /// A PageRank as Python receives it: `(ranks, iterations, error)`.
 type PyPageRank = (Vec<(String, f64)>, usize, f64);
 
@@ -361,14 +373,7 @@ impl PyTopology {
         tolerance: f64,
         limit: usize,
     ) -> PyResult<PyPageRank> {
-        let relationships = relationships
-            .into_iter()
-            .map(|r| match r {
-                PyAnalysed::Plain(iri) => Ok((iri, Direction::Out)),
-                PyAnalysed::Directed(iri, direction) => Ok((iri, Direction::parse(&direction)?)),
-            })
-            .collect::<crate::Result<Vec<_>>>()
-            .map_err(raise)?;
+        let relationships = directed(relationships).map_err(raise)?;
         let params = PageRankParams {
             damping,
             max_iterations,
@@ -387,6 +392,40 @@ impl PyTopology {
                 .map(|(key, score)| (key.to_owned(), score))
                 .collect();
             Ok((ranks, rank.iterations, rank.error))
+        })
+        .map_err(raise)
+    }
+
+    /// Shortest paths by hop count from `source` to every member of
+    /// `class_iri` it reaches over the edges of `relationships` between the
+    /// class's members, each a relationship IRI (followed from domain to
+    /// range) or `(iri, "out" | "in")`. Edges carry no weight. Returns a
+    /// `(key, distance, parent)` per member reached, in the class's id order:
+    /// `parent` is the member before it on a shortest path, the lowest-id one
+    /// among equals, and `None` for the source. A source that is not a member
+    /// reaches nothing. More than `limit` members reached raises
+    /// `TopologyLimitExceeded`.
+    #[pyo3(signature = (class_iri, relationships, source, *, limit))]
+    fn shortest_paths(
+        &self,
+        py: Python<'_>,
+        class_iri: &str,
+        relationships: Vec<PyAnalysed>,
+        source: &str,
+        limit: usize,
+    ) -> PyResult<Vec<(String, u32, Option<String>)>> {
+        let relationships = directed(relationships).map_err(raise)?;
+        let topology = &self.inner;
+        py.detach(|| {
+            let relationships: Vec<(&str, Direction)> = relationships
+                .iter()
+                .map(|(iri, direction)| (iri.as_str(), *direction))
+                .collect();
+            let reached = topology.shortest_paths(class_iri, &relationships, source, limit)?;
+            Ok(reached
+                .into_iter()
+                .map(|r| (r.key.to_owned(), r.distance, r.parent.map(str::to_owned)))
+                .collect())
         })
         .map_err(raise)
     }

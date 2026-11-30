@@ -138,7 +138,7 @@ impl Relationship {
     /// The ids one hop away. A relationship between two key spaces shares one
     /// CSR whose node count covers the larger of the two, so an id past it
     /// simply has no edges.
-    fn neighbors(&self, id: u32, direction: Direction) -> &[u32] {
+    pub(crate) fn neighbors(&self, id: u32, direction: Direction) -> &[u32] {
         let Some(graph) = &self.graph else {
             return &[];
         };

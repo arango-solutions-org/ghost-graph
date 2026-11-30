@@ -12,7 +12,8 @@
 //! caller (ADR-0011 D3). Weakly connected components over a class's members
 //! ([`Topology::connected_components`]) are the same project's `graph` crate,
 //! pinned the same way; PageRank ([`Topology::page_rank`]) is ghost-graph's
-//! own, so its scores repeat exactly and match the usual PageRank.
+//! own, so its scores repeat exactly and match the usual PageRank, and so are
+//! shortest paths by hop count ([`Topology::shortest_paths`]).
 
 mod analytics;
 mod builder;
@@ -23,7 +24,7 @@ mod topology;
 #[cfg(feature = "python")]
 mod python;
 
-pub use analytics::{PageRank, PageRankParams};
+pub use analytics::{PageRank, PageRankParams, Reached};
 pub use builder::TopologyBuilder;
 pub use error::{Result, TopologyError};
 pub use topology::{Direction, RelationshipStats, Step, Topology};
