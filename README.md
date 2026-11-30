@@ -30,6 +30,16 @@ exactly, and connected components are the same project's `graph` crate, pinned
 the same way; this crate owns the API above them. PageRank is ghost-graph's
 own, so its scores repeat exactly and match the usual PageRank.
 
+## Install
+
+```sh
+pip install ghost-graph
+```
+
+Wheels are built for Linux (x86_64, aarch64) and macOS (x86_64, arm64), for
+Python 3.11 and later; elsewhere pip builds from source, which needs Rust.
+Releases are described in [RELEASE.md](RELEASE.md).
+
 ## Use
 
 ```python
