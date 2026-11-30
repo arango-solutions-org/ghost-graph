@@ -1,0 +1,163 @@
+name: Publish to PyPI
+
+# Builds ghost-graph's wheels and sdist and publishes them to PyPI (or TestPyPI)
+# through Trusted Publishing (OIDC): no API tokens. Modelled on
+# arango-sparql-py's publish.yml.
+#
+# How to trigger:
+#   * PyPI release     — push a tag vX.Y.Z equal to the version in Cargo.toml
+#                        and pyproject.toml, or run it by hand with target=pypi
+#   * TestPyPI dry run — run it by hand with target=testpypi (the default)
+#
+# Prove the publisher on TestPyPI before the first tag: the binding is
+# owner/repo/workflow/environment-exact, and a tag that cannot publish burns
+# its version number. One-time setup is in RELEASE.md.
+#
+# The wheels are abi3 (Python 3.11 and later), one per platform: Linux x86_64
+# and aarch64 (manylinux), macOS x86_64 and arm64. A platform with no wheel
+# builds from the sdist, which needs a Rust toolchain.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Where to publish"
+        required: true
+        default: "testpypi"
+        type: choice
+        options:
+          - testpypi
+          - pypi
+
+permissions:
+  contents: read
+
+jobs:
+  # The same gate as ci.yml, and the tag must name the version being built.
+  check:
+    if: github.repository == 'arango-solutions-org/ghost-graph'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag, Cargo.toml and pyproject.toml agree on the version
+        run: |
+          cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          py_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)
+          echo "Cargo.toml $cargo_version, pyproject.toml $py_version"
+          test "$cargo_version" = "$py_version"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            test "${GITHUB_REF_NAME}" = "v$cargo_version"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --features python -- -D warnings
+      - run: cargo test
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          python -m venv .venv
+          .venv/bin/pip install "maturin>=1.15,<2" "pytest>=8"
+          VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release
+          .venv/bin/python -m pytest -q tests
+
+  wheels:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64, manylinux: auto }
+          - { os: ubuntu-latest, target: aarch64, manylinux: auto }
+          - { os: macos-15-intel, target: x86_64 }
+          - { os: macos-latest, target: aarch64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'off' }}
+          args: --release --out dist
+      # Each wheel is installed and tested where it can run: natively, which
+      # is every target here except Linux aarch64 (cross-built on x86_64).
+      - name: Test the built wheel
+        if: matrix.target == 'x86_64' && runner.os == 'Linux' || runner.os == 'macOS'
+        run: |
+          python -m venv /tmp/wheel-venv
+          /tmp/wheel-venv/bin/pip install "pytest>=8" dist/*.whl
+          /tmp/wheel-venv/bin/python -m pytest -q tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ runner.os }}-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [wheels, sdist]
+    if: >-
+      github.repository == 'arango-solutions-org/ghost-graph'
+      && (github.event_name == 'push'
+      || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi'))
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/ghost-graph/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/
+          merge-multiple: true
+      - run: pipx run twine check --strict dist/*
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+
+  publish-testpypi:
+    name: Publish to TestPyPI (dry run)
+    needs: [wheels, sdist]
+    if: >-
+      github.repository == 'arango-solutions-org/ghost-graph'
+      && github.event_name == 'workflow_dispatch'
+      && inputs.target == 'testpypi'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/ghost-graph/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/
+          merge-multiple: true
+      - run: pipx run twine check --strict dist/*
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
