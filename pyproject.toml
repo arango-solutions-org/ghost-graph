@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "ghost-graph"
-version = "0.1.1"
+version = "0.1.2"
 description = "Keys and edges of an ontology's relationships in compressed sparse rows, walked in memory"
 readme = "README.md"
 license = "MIT"
