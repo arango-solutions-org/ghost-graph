@@ -5,6 +5,10 @@ may change the API.
 
 ## Unreleased
 
+## 0.1.1 — 2026-12-26
+
+No change to behaviour or the API.
+
 - The README's examples run as written, and a test checks them.
 - Added a design document, `docs/design.md`.
 - The wheels and source distribution include the notices of the Rust crates
