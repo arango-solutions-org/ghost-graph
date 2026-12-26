@@ -8,11 +8,15 @@ version = "0.1.0"
 description = "Keys and edges of an ontology's relationships in compressed sparse rows, walked in memory"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE", "THIRD-PARTY-LICENSES.txt"]
 requires-python = ">=3.11"
 classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: 3"]
 
 [project.urls]
 Repository = "https://github.com/arango-solutions-org/ghost-graph"
+Documentation = "https://github.com/arango-solutions-org/ghost-graph/blob/main/docs/design.md"
+Changelog = "https://github.com/arango-solutions-org/ghost-graph/blob/main/CHANGELOG.md"
+Issues = "https://github.com/arango-solutions-org/ghost-graph/issues"
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

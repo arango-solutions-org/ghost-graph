@@ -1,7 +1,6 @@
 """Keys and edges of an ontology's relationships, walked in memory.
 
-The topology tier of the Contextual Data Fabric (CDF ADR-0011, M13). It holds
-no property values: a walk returns canonical keys, and the caller fetches the
+It holds no property values: a walk returns canonical keys, and the caller fetches the
 values its answer shows from the sources that own them.
 
 Build classes first, then subclass links, then relationships::

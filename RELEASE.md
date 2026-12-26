@@ -1,8 +1,7 @@
 # Releasing ghost-graph to PyPI
 
-ghost-graph is published to PyPI as prebuilt wheels, so a Python user (the
-Contextual Data Fabric among them) installs it with `pip` and needs no Rust
-toolchain. [`.github/workflows/publish.yml`](.github/workflows/publish.yml)
+ghost-graph is published to PyPI as prebuilt wheels, so a Python user
+installs it with `pip` and needs no Rust toolchain. [`.github/workflows/publish.yml`](.github/workflows/publish.yml)
 builds and uploads them through Trusted Publishing (OIDC): there are no API
 tokens. It publishes only from `arango-solutions-org/ghost-graph`.
 
@@ -37,13 +36,15 @@ Any other platform builds from the sdist, which needs Rust 1.86 or later.
 2. **TestPyPI** (<https://test.pypi.org>): the same pending publisher, with
    Environment `testpypi`.
 3. **GitHub** → this repository → *Settings* → *Environments*: create `pypi`
-   and `testpypi`. No secrets.
+   and `testpypi`. No secrets. Require a reviewer on `pypi`, and protect `v*`
+   tags with a ruleset, so a pushed tag alone cannot publish.
 
 ## Cut a release
 
 1. Set the version in `Cargo.toml` **and** `pyproject.toml` (the workflow
    refuses a tag that differs from either), run `cargo build` so `Cargo.lock`
-   follows, and merge.
+   follows, move `CHANGELOG.md`'s *Unreleased* entries under the version, and
+   merge. If a dependency changed, run `python3 scripts/third_party_licenses.py`.
 2. **Dry run on TestPyPI.** *Actions* → *Publish to PyPI* → *Run workflow* →
    `target: testpypi`. A green run that uploads to
    <https://test.pypi.org/project/ghost-graph/> proves the publisher. A red
@@ -58,5 +59,4 @@ Any other platform builds from the sdist, which needs Rust 1.86 or later.
 4. Verify in a clean virtual environment:
    `pip install ghost-graph==<version>` and
    `python -c "import ghost_graph; print(ghost_graph.Topology)"`.
-5. The Contextual Data Fabric pins ghost-graph **exactly**
-   (`deploy/pins/ghost-graph.txt`): move that pin by a PR there.
+5. Projects that pin ghost-graph exactly move their own pin.

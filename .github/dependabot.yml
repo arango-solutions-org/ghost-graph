@@ -1,0 +1,8 @@
+# Actions are pinned by commit, so something has to propose newer ones.
+# Cargo is left out: graph_builder and graph are pinned exactly on purpose.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

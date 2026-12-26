@@ -1,4 +1,4 @@
-"""Smoke timing at a realistic size — not the ADR-0011 D9 benchmark.
+"""Smoke timing at a realistic size — a quick check, not a benchmark.
 
 Builds one Account→Account relationship over N accounts with E random edges,
 then times a 2-hop expansion from 100 starts and a `+` reachability from one.

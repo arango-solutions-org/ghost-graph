@@ -1,5 +1,5 @@
 //! A key space: the canonical keys of every class that shares them, each given
-//! a dense `u32` id (ADR-0011 D2). One entity has one id however many classes
+//! a dense `u32` id. One entity has one id however many classes
 //! it belongs to.
 
 use std::collections::HashMap;

@@ -1,20 +1,19 @@
-//! Topology analytics (CDF M13 FR-8): PageRank, weakly connected components and
+//! Topology analytics: PageRank, weakly connected components and
 //! single-source shortest paths over the edges of one or more relationships
 //! held in a [`Topology`].
 //!
-//! Connected components are neo4j-labs/graph's (`graph`, pinned exactly beside
-//! `graph_builder`, ADR-0011 D3). PageRank is ghost-graph's own (CDF #398):
-//! `graph` 0.3.2's PageRank is not repeatable run to run above 16,384 nodes and
-//! loses the rank of a node with no out-edge, and we work around the crates in
-//! our own code rather than change them. This module chooses the graph both
-//! run over and turns their ids back into keys. Shortest paths are a
+//! Connected components come from the `graph` crate, pinned exactly beside
+//! `graph_builder`. PageRank is ghost-graph's own, because its callers need
+//! scores that repeat bit for bit and that sum to 1 when a node has no
+//! out-edge. This module chooses the graph both run over and turns their ids
+//! back into keys. Shortest paths are a
 //! breadth-first search of ghost-graph's own over the same graph, read from
 //! the relationships directly rather than built.
 //!
 //! **The graph.** An analytic names a class and the relationships to run over.
 //! Its nodes are the class's members, every one of them, including members no
 //! edge touches: a PageRank's node total, and a component of one, must count
-//! them (ADR-0011 D5). Its edges are the relationships' pairs with both ends
+//! them. Its edges are the relationships' pairs with both ends
 //! members of the class, so a subclass gets the subgraph its members induce.
 //! A pair held by more than one of the relationships is one edge, and a pair
 //! `(u, u)` is a self-loop the graph keeps. Every relationship must run from
@@ -49,8 +48,7 @@ use std::collections::BTreeMap;
 use crate::error::{Result, TopologyError};
 use crate::topology::{Class, Direction, Relationship, Topology};
 
-/// PageRank's parameters. The defaults are Neo4j Graph Data Science's damping
-/// and iteration count, and the tolerance `graph` used.
+/// PageRank's parameters. 0.85 is the usual damping factor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageRankParams {
     /// The probability a random surfer follows an edge rather than jumps to
@@ -210,8 +208,7 @@ impl Topology {
     /// Shortest paths by hop count from `source` to every member of
     /// `class_iri` it reaches over the edges of `relationships` between the
     /// class's members, each followed `Out` or `In` as for PageRank. Edges
-    /// carry no weight: the tier holds no property values (M13 FR-8; a
-    /// weighted path stays on `assembled`).
+    /// carry no weight: a topology holds no property values.
     ///
     /// Each member reached is a [`Reached`] row: its key, its distance in
     /// hops, and the member before it on a shortest path (`None` for the

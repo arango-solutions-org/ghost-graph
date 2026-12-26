@@ -2,7 +2,8 @@
 //! relationships, then [`TopologyBuilder::build`].
 //!
 //! Classes come first because a key space's dictionary holds exactly the keys
-//! of its classes' members (ADR-0011 D5: members are read on their own). An edge
+//! of its classes' members: members are given on their own, not inferred from
+//! edges, so a member with no edge still counts. An edge
 //! whose end is not a member of the relationship's domain or range — a foreign
 //! key that points at nothing — is dropped and counted, never invented as a node.
 //!

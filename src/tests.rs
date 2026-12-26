@@ -1469,9 +1469,8 @@ fn connected_components_match_a_union_find_over_many_chunks() {
 
 #[test]
 fn page_rank_over_many_nodes_repeats_exactly_and_matches_the_reference() {
-    // Above 16,384 nodes `graph` 0.3.2's PageRank ran on several threads and
-    // its scores changed run to run (CDF #398). Ours must give the same scores
-    // bit for bit, and so the same order when sorted by score. Scattered edges
+    // Large enough that a parallel implementation would split the work. The
+    // scores must be the same bit for bit on every run, and so the same order when sorted by score. Scattered edges
     // alone leave many nodes with no out-edge, whose rank is shared.
     let n = 20_000;
     let mut edges: Vec<(usize, usize)> = (0..n / 2).map(|i| (i, (i + 1) % n)).collect();
