@@ -18,7 +18,7 @@ use crate::error::{Result, TopologyError};
 use crate::keyspace::KeySpace;
 
 /// The members of one ontology class, as ids in its key space. A superclass's
-/// members include its subclasses' (computed at build).
+/// members include its subclasses'.
 #[derive(Debug)]
 pub(crate) struct Class {
     pub(crate) key_space: String,
@@ -164,8 +164,9 @@ pub struct Topology {
 }
 
 impl Topology {
-    /// The manifest `contentHash` this snapshot was built against. A caller
-    /// whose current manifest differs must not walk it.
+    /// The version of the ontology and mapping this snapshot was built against,
+    /// as the builder was told. A caller whose current version differs must not
+    /// walk it.
     pub fn manifest_hash(&self) -> &str {
         &self.manifest_hash
     }
@@ -200,7 +201,9 @@ impl Topology {
         names
     }
 
-    /// Approximate bytes held: every CSR plus every key dictionary.
+    /// Approximate bytes of every CSR and every key's text and id. The
+    /// dictionaries' own overhead and the class bitmaps are not counted, so
+    /// real use is higher.
     pub fn approx_bytes(&self) -> u64 {
         let graphs: u64 = self
             .relationships

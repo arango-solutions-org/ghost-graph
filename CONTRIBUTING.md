@@ -19,7 +19,7 @@ you have sent it.
 
 ## Set up
 
-You need Rust 1.86 or later and Python 3.11 or later.
+You need Rust 1.90 or later and Python 3.11 or later.
 
 ```sh
 python3 -m venv .venv

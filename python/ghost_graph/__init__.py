@@ -16,9 +16,10 @@ Build classes first, then subclass links, then relationships::
 step's optional fourth element, and ``reachable``'s ``target_keys``, narrow
 where a walk may land to keys a source has already filtered.
 
-``limit`` bounds what a walk returns; the keyword-only ``max_visits`` bounds
-what it reads (neighbours read by ``expand``, nodes searched by ``reachable``).
-Over either, the walk raises ``TopologyLimitExceeded``; it is never truncated.
+``limit`` bounds what a walk returns and holds, its starts included; the
+keyword-only ``max_visits`` bounds what it reads (neighbours read by
+``expand``, nodes searched by ``reachable``). Over either, the walk raises
+``TopologyLimitExceeded``; it is never truncated.
 
 ``page_rank``, ``connected_components`` and ``shortest_paths`` run over a
 class's members and the edges of relationships from its key space to itself,

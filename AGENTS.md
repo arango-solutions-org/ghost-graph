@@ -9,7 +9,8 @@ Canonical instructions for AI coding agents. `CLAUDE.md` is a symlink to this fi
 
 ## Rules that are easy to break
 - **No property values, ever.** A topology holds keys, edges and class membership.
-- **Refuse, never truncate.** Over a limit is `TopologyError::LimitExceeded`.
+- **Refuse, never truncate.** Over `limit` is `TopologyError::LimitExceeded`;
+  over `max_visits` is `TopologyError::VisitsExceeded`.
 - **`CsrLayout::Sorted`, never `Deduplicated`.** That layout also removes
   `(u, u)`, which between two key spaces joins two different entities. Dedupe
   pairs before building.
@@ -25,6 +26,6 @@ Canonical instructions for AI coding agents. `CLAUDE.md` is a symlink to this fi
   mechanism only: no customer names, credentials or links to private documents.
 
 ## Verify before done
-`cargo test`, `cargo clippy --all-targets --features python`, `cargo fmt --check`,
-then `maturin develop` into this repo's `.venv` (set `VIRTUAL_ENV`) and `pytest tests`.
+`cargo test`, `cargo clippy --all-targets --features python -- -D warnings`,
+`cargo fmt --check`, then `maturin develop` into this repo's `.venv` (set `VIRTUAL_ENV`) and `pytest tests`.
 After changing `Cargo.lock`, `python3 scripts/third_party_licenses.py`.

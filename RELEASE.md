@@ -14,7 +14,8 @@ tokens. It publishes only from `arango-solutions-org/ghost-graph`.
 | macOS x86_64 | macos-15-intel | yes |
 | macOS arm64 | macos-latest | yes |
 
-Any other platform builds from the sdist, which needs Rust 1.86 or later.
+Any other platform builds from the sdist, which needs Rust 1.90 or later. The
+sdist is built, installed and tested on ubuntu-latest before upload.
 
 ## One-time setup
 
@@ -54,8 +55,9 @@ Any other platform builds from the sdist, which needs Rust 1.86 or later.
    ```sh
    git tag -a v<version> -m "Release <version>" && git push origin v<version>
    ```
-   The workflow checks the version, runs the same checks as CI, builds and
-   tests the wheels, and uploads.
+   The workflow checks the version, runs the format, lint, notice and test
+   checks, and builds and tests the wheels and the sdist. It then waits for a
+   reviewer to approve the `pypi` environment, and uploads.
 4. Verify in a clean virtual environment:
    `pip install ghost-graph==<version>` and
    `python -c "import ghost_graph; print(ghost_graph.Topology)"`.

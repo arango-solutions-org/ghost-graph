@@ -2,7 +2,7 @@
 name = "ghost-graph"
 version = "0.1.1"
 edition = "2021"
-rust-version = "1.86"
+rust-version = "1.90"
 description = "Keys and edges of an ontology's relationships in compressed sparse rows, walked in memory"
 license = "MIT"
 repository = "https://github.com/arango-solutions-org/ghost-graph"
@@ -18,8 +18,8 @@ python = ["dep:pyo3"]
 [dependencies]
 # Pinned exactly: the CSR core is a dependency, not a fork (docs/design.md).
 graph_builder = "=0.4.2"
-# The same project's algorithms (PageRank, WCC), pinned the same way; 0.3.2
-# builds on graph_builder 0.4.
+# The same project's connected components, pinned the same way; 0.3.2 builds on
+# graph_builder 0.4.
 graph = "=0.3.2"
 roaring = "0.11"
 thiserror = "2"
