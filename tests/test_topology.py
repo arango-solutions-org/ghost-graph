@@ -416,8 +416,8 @@ def test_page_rank_agrees_with_networkx_where_a_node_has_no_out_edge():
 
 
 def test_page_rank_repeats_exactly():
-    # Large enough that `graph` 0.3.2's PageRank, used before, ran on several
-    # threads and could change its scores run to run (CDF #398).
+    # Large enough that a parallel implementation would split the work and
+    # could change its scores run to run.
     n = 20_000
     edges = [(i, (i * 7919 + 1) % n) for i in range(0, n, 2)] + [(i, (i + 1) % n) for i in range(n // 3)]
     t = _accounts(n, edges)

@@ -1,0 +1,24 @@
+# Changelog
+
+Notable changes to ghost-graph. The project is before 1.0, so a minor version
+may change the API.
+
+## Unreleased
+
+- The README's examples run as written, and a test checks them.
+- Added a design document, `docs/design.md`.
+- The wheels and source distribution include the notices of the Rust crates
+  compiled into them (`THIRD-PARTY-LICENSES.txt`).
+
+## 0.1.0 — 2026-12-01
+
+First release.
+
+- `TopologyBuilder`: classes, subclass links and relationships, with
+  relationships added at once or in batches.
+- Walks: `expand` and `expand_columns` (fixed hops, one row per path) and
+  `reachable` (`+` and `*`, each pair once), bounded by `limit` and `max_visits`.
+- Analytics over one class: `page_rank`, `connected_components` and
+  `shortest_paths`.
+- Wheels for Linux (x86_64, aarch64) and macOS (x86_64, arm64), Python 3.11 and
+  later.

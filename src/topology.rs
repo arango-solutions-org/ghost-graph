@@ -1,7 +1,7 @@
-//! A built topology and the two walks it answers (ADR-0011 D2, D7).
+//! A built topology and the two walks it answers.
 //!
 //! The two walks carry SPARQL's two semantics, so an answer from here can equal
-//! the answer the fabric's `virtual` mode gives:
+//! the answer a SPARQL engine gives over the same edges:
 //!
 //! - [`Topology::expand`] is a chain of fixed hops — `?a :p ?b . ?b :q ?c` —
 //!   with bag semantics: one row per path, every hop's key in the row.
@@ -70,7 +70,7 @@ impl Direction {
 /// One hop of [`Topology::expand`]. `target_class` narrows where the hop may
 /// land (a subclass of the relationship's end class); `None` means the end
 /// class itself. `target_keys` narrows it further to those keys — a filter
-/// resolved at the owning source (ADR-0011 D7); `None` means no such filter.
+/// resolved at the source that owns the data; `None` means no such filter.
 #[derive(Clone, Debug)]
 pub struct Step {
     pub relationship: String,
@@ -153,7 +153,7 @@ impl Relationship {
 }
 
 /// Keys and edges for an ontology's relationships, tied to the manifest they
-/// were built from (ADR-0011 D1).
+/// were built from.
 #[derive(Debug)]
 pub struct Topology {
     pub(crate) manifest_hash: String,

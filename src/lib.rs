@@ -1,6 +1,5 @@
 //! Keys and edges of an ontology's relationships, held in compressed sparse
-//! rows and walked in memory — the topology tier of the Contextual Data Fabric
-//! (CDF ADR-0011, M13).
+//! rows and walked in memory. `docs/design.md` explains the design.
 //!
 //! It holds no property values: a walk returns canonical keys, and the caller
 //! fetches whatever values its answer shows from the sources that own them.
@@ -9,7 +8,7 @@
 //!
 //! The CSR core is `graph_builder` (neo4j-labs/graph), pinned exactly; this
 //! crate owns the API above it, so the core can be replaced without touching a
-//! caller (ADR-0011 D3). Weakly connected components over a class's members
+//! caller. Weakly connected components over a class's members
 //! ([`Topology::connected_components`]) are the same project's `graph` crate,
 //! pinned the same way; PageRank ([`Topology::page_rank`]) is ghost-graph's
 //! own, so its scores repeat exactly and match the usual PageRank, and so are

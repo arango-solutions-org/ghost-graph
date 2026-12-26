@@ -16,7 +16,7 @@ default = []
 python = ["dep:pyo3"]
 
 [dependencies]
-# Pinned exactly (ADR-0011 D3): the CSR core is a dependency, not a fork.
+# Pinned exactly: the CSR core is a dependency, not a fork (docs/design.md).
 graph_builder = "=0.4.2"
 # The same project's algorithms (PageRank, WCC), pinned the same way; 0.3.2
 # builds on graph_builder 0.4.
