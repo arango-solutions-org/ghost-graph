@@ -6,6 +6,8 @@ rust-version = "1.90"
 description = "Keys and edges of an ontology's relationships in compressed sparse rows, walked in memory"
 license = "MIT"
 repository = "https://github.com/arango-solutions-org/ghost-graph"
+# Agent tooling, not part of the library.
+exclude = ["/.claude"]
 
 [lib]
 name = "ghost_graph"
