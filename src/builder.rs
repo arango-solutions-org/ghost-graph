@@ -72,8 +72,9 @@ fn require(name: &str, value: &str) -> Result<()> {
 }
 
 impl TopologyBuilder {
-    /// `manifest_hash` is the manifest's `contentHash`; `as_of` is when the keys
-    /// were read. Both travel with every answer the topology serves.
+    /// `manifest_hash` identifies the version of the ontology and mapping the
+    /// keys were read with; `as_of` is when they were read. Both are stored on
+    /// the topology as given, and never interpreted.
     pub fn new(manifest_hash: &str, as_of: &str) -> Result<Self> {
         require("manifest_hash", manifest_hash)?;
         require("as_of", as_of)?;

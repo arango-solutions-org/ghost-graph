@@ -5,6 +5,9 @@ may change the API.
 
 ## Unreleased
 
+- Corrected the Rust version a source build needs: 1.90, which the locked
+  `roaring` requires, not 1.86.
+
 ## 0.1.1 — 2026-12-26
 
 No change to behaviour or the API.

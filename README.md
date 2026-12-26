@@ -29,7 +29,7 @@ pip install ghost-graph
 ```
 
 There are wheels for Linux (x86_64, aarch64) and macOS (x86_64, arm64), for Python
-3.11 and later. Elsewhere pip builds from source, which needs Rust 1.86 or later.
+3.11 and later. Elsewhere pip builds from source, which needs Rust 1.90 or later.
 
 ## Quick start
 
@@ -149,8 +149,8 @@ with no edges are included.
   `tolerance=1e-4`. It also returns the iterations run and the last iteration's
   total change, so you can tell whether it converged. Scores sum to 1.
 - **Connected components** ignore edge direction.
-- **Shortest paths** count hops from one source. Each row is a key, its distance,
-  and the key before it on a shortest path.
+- **Shortest paths** count hops from one source, and take directions as PageRank
+  does. Each row is a key, its distance, and the key before it on a shortest path.
 - **Limits.** PageRank and components refuse a class with more members than
   `limit`. Shortest paths refuse once more than `limit` members are reached.
 

@@ -45,7 +45,7 @@ jobs:
           python-version: "3.11"
       - run: python -m venv .venv
       # VIRTUAL_ENV set explicitly: maturin develop installs into whichever
-      # environment is active (README § Develop).
+      # environment is active (CONTRIBUTING.md § Set up).
       - run: |
           .venv/bin/pip install "maturin>=1.15,<2" "pytest>=8"
           VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release

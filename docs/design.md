@@ -24,8 +24,9 @@ It holds no labels, weights or property values. This keeps a snapshot small, and
 means the values in an answer are never stale copies.
 
 A relationship's CSR takes about 8 bytes per edge plus 8 per node, counting both
-directions. Each key's text is stored twice. `Topology.approx_bytes` estimates
-the total.
+directions. Each key's text is stored twice. `Topology.approx_bytes` adds these
+up. It leaves out the dictionaries' own overhead and the membership bitmaps, so
+real use is higher, several times so when keys are short and edges are few.
 
 ### Key spaces
 

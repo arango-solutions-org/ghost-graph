@@ -44,8 +44,8 @@ impl KeySpace {
         self.keys.len()
     }
 
-    /// Bytes held by the dictionary, approximately: the key text twice (map and
-    /// array) plus an id per key.
+    /// Bytes of the dictionary's contents: the key text twice (map and array)
+    /// plus an id per key. The map's and strings' own overhead is not counted.
     pub fn approx_bytes(&self) -> usize {
         self.keys.iter().map(|k| 2 * k.len() + 4).sum()
     }
