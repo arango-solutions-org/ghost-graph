@@ -115,14 +115,17 @@ impl TopologyBuilder {
         if self.classes.contains_key(iri) {
             return Err(TopologyError::DuplicateClass(iri.to_owned()));
         }
+        // Every key is checked before any is stored, so a refused class leaves
+        // nothing in its key space.
+        let keys: Vec<&str> = keys.into_iter().collect();
+        if keys.iter().any(|key| key.is_empty()) {
+            return Err(TopologyError::InvalidArgument(format!(
+                "{iri}: a member key must not be empty"
+            )));
+        }
         let space = self.key_spaces.entry(key_space.to_owned()).or_default();
         let mut members = RoaringBitmap::new();
         for key in keys {
-            if key.is_empty() {
-                return Err(TopologyError::InvalidArgument(format!(
-                    "{iri}: a member key must not be empty"
-                )));
-            }
             members.insert(space.intern(key)?);
         }
         self.classes.insert(

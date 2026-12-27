@@ -10,6 +10,8 @@ may change the API.
 - A refused subclass cycle always names the same class, one on the cycle.
 - A relationship, or an analytic's graph, of more than 2³² − 1 edges is refused
   rather than built wrongly.
+- A class refused for an empty key no longer leaves its other keys in the key
+  space.
 
 ## 0.1.2 — 2026-12-26
 
