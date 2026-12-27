@@ -171,6 +171,7 @@ dependencies = [
  "graph",
  "graph_builder",
  "pyo3",
+ "rayon",
  "roaring",
  "thiserror",
 ]
