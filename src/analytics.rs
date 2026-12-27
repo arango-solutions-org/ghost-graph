@@ -45,6 +45,7 @@ use graph::prelude::{
 
 use std::collections::BTreeMap;
 
+use crate::builder::check_edge_count;
 use crate::error::{Result, TopologyError};
 use crate::topology::{Class, Direction, Relationship, Topology};
 
@@ -149,7 +150,7 @@ impl Topology {
                 .map(|(id, &score)| (space.key(id), score))
                 .collect()
         };
-        let Some(graph) = induced(class, members, &relationships) else {
+        let Some(graph) = induced(class, members, &relationships)? else {
             return Ok(PageRank {
                 ranks: Vec::new(),
                 iterations: 0,
@@ -184,7 +185,7 @@ impl Topology {
             .collect();
         let relationships = self.analysed(class, &directed)?;
         let members = admit(class, limit)?;
-        let Some(graph) = induced(class, members, &relationships) else {
+        let Some(graph) = induced(class, members, &relationships)? else {
             return Ok(Vec::new());
         };
         let found = wcc_afforest_dss(&graph, WccConfig::default());
@@ -321,14 +322,15 @@ fn admit(class: &Class, limit: usize) -> Result<u32> {
 /// The graph `class`'s members induce over `relationships`: node `i` is the
 /// class's `i`-th member in id order, and an edge is a pair with both ends
 /// members, turned round for `In`, held once however many relationships hold
-/// it. `None` when the class has no members.
+/// it. `None` when the class has no members; more edges than a CSR can hold is
+/// refused.
 fn induced(
     class: &Class,
     members: u32,
     relationships: &[(&Relationship, Direction)],
-) -> Option<DirectedCsrGraph<u32>> {
+) -> Result<Option<DirectedCsrGraph<u32>>> {
     if members == 0 {
-        return None;
+        return Ok(None);
     }
     let node = |id: u32| -> Option<u32> {
         // `rank` counts the members up to and including `id`.
@@ -359,16 +361,17 @@ fn induced(
     }
     pairs.sort_unstable();
     pairs.dedup();
+    check_edge_count(pairs.len() as u64)?;
     // `Sorted`, never `Deduplicated`: that layout also drops (u, u), a real
     // self-loop here. Node values of `()` set the node count to the member
     // count, so members past the last edge are nodes too.
-    Some(
+    Ok(Some(
         GraphBuilder::new()
             .csr_layout(CsrLayout::Sorted)
             .edges(pairs)
             .node_values(vec![(); members as usize])
             .build(),
-    )
+    ))
 }
 
 /// PageRank by power iteration over `graph`, from `1/N` everywhere, until an

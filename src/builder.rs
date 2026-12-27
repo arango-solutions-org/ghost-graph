@@ -62,6 +62,18 @@ pub struct TopologyBuilder {
     sealed: bool,
 }
 
+/// Refuse more edges than one CSR can hold. Its offsets are `u32` and count
+/// edges; past their range they would wrap, and the build would write outside
+/// its arrays. Checked before every CSR is built.
+pub(crate) fn check_edge_count(edges: u64) -> Result<()> {
+    if edges > u64::from(u32::MAX) {
+        return Err(TopologyError::InvalidArgument(format!(
+            "a graph holds at most 2^32 - 1 edges, not {edges}"
+        )));
+    }
+    Ok(())
+}
+
 fn require(name: &str, value: &str) -> Result<()> {
     if value.is_empty() {
         return Err(TopologyError::InvalidArgument(format!(
@@ -300,6 +312,7 @@ impl TopologyBuilder {
             pending.compact();
             let pairs = pending.pairs;
             let edges = pairs.len() as u64;
+            check_edge_count(edges)?;
             // `Sorted`, never `Deduplicated`: that layout also removes (u, u),
             // which between two key spaces joins two different entities.
             let graph: Option<DirectedCsrGraph<u32>> = if pairs.is_empty() {
