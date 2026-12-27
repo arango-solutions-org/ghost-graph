@@ -1,8 +1,9 @@
 name: CI
 
-# Two jobs: the Rust crate on its own (format, lint, unit tests), and the
-# Python wheel built by maturin and tested through the extension. The Rust
-# tests cover walk semantics; the Python tests check the bindings carry them.
+# Three jobs: the Rust crate on its own (format, lint, unit tests), the same
+# with the oldest Rust we support, and the Python wheel built by maturin and
+# tested through the extension. The Rust tests cover walk semantics; the Python
+# tests check the bindings carry them.
 
 on:
   push:
@@ -28,6 +29,26 @@ jobs:
       - run: cargo test
       - name: Third-party notices are current
         run: python3 scripts/third_party_licenses.py --check
+
+  oldest-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read rust-version, and check the docs state the same
+        id: rust
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$version"
+          for doc in README.md CONTRIBUTING.md RELEASE.md; do
+            grep -qF "Rust $version or later" "$doc" || { echo "$doc does not say Rust $version"; exit 1; }
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked
+      - run: cargo check --locked --features python
 
   python:
     strategy:

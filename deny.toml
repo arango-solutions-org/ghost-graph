@@ -1,0 +1,9 @@
+# cargo-deny, run by .github/workflows/advisories.yml.
+
+[advisories]
+# By default these two report only the crates Cargo.toml names itself.
+unmaintained = "all"
+unsound = "all"
+ignore = [
+    { id = "RUSTSEC-2025-0057", reason = "fxhash is unmaintained, not vulnerable; graph_builder needs it (docs/design.md)" },
+]
