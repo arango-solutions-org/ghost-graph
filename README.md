@@ -122,7 +122,7 @@ answer.
 >>> t.reachable(ACCOUNT, None, PARENT, limit=2)
 Traceback (most recent call last):
     ...
-_core.TopologyLimitExceeded: the walk would return more than 2 rows — refused, not truncated
+ghost_graph.TopologyLimitExceeded: the walk would return more than 2 rows — refused, not truncated
 
 ```
 

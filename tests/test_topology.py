@@ -6,6 +6,7 @@ that the bindings carry them faithfully: arguments, return shapes, refusals.
 
 from __future__ import annotations
 
+import pickle
 import threading
 
 import pytest
@@ -561,3 +562,11 @@ def test_analytics_release_the_gil():
     assert _ticks_during(components) > 0
     assert len(got["ranks"][0]) == n
     assert got["components"] == [[f"a{i}" for i in range(n)]]
+
+
+@pytest.mark.parametrize("error", [TopologyError, TopologyLimitExceeded])
+def test_exceptions_pickle(error):
+    """A process pool sends a worker's exception back pickled."""
+    back = pickle.loads(pickle.dumps(error("why")))
+    assert type(back) is error
+    assert back.args == ("why",)
