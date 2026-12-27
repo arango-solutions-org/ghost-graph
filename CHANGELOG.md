@@ -7,6 +7,9 @@ may change the API.
 
 - A key space holds at most 2³² − 1 keys, one fewer than before. An edge to the
   2³²-th key could not be built correctly.
+- `TopologyError` and `TopologyLimitExceeded` can be pickled, so a process pool
+  can send one back. Tracebacks name them `ghost_graph.TopologyError`, not
+  `_core.TopologyError`.
 
 ## 0.1.3 — 2026-12-27
 

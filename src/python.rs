@@ -15,8 +15,10 @@ use pyo3::types::{PyList, PyString};
 use crate::keyspace::KeySpace;
 use crate::{Direction, PageRankParams, Step, Topology, TopologyBuilder};
 
-create_exception!(_core, TopologyError, PyValueError);
-create_exception!(_core, TopologyLimitExceeded, TopologyError);
+// Named by the package that exports them: pickle imports an exception by its
+// module's name, and `_core` alone is not importable.
+create_exception!(ghost_graph, TopologyError, PyValueError);
+create_exception!(ghost_graph, TopologyLimitExceeded, TopologyError);
 
 fn raise(err: crate::TopologyError) -> PyErr {
     match err {
