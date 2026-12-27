@@ -5,6 +5,9 @@ may change the API.
 
 ## Unreleased
 
+- A key space holds at most 2³² − 1 keys, one fewer than before. An edge to the
+  2³²-th key could not be built correctly.
+
 ## 0.1.3 — 2026-12-27
 
 - Fixed a crash on a very deep subclass hierarchy, and a build that could take

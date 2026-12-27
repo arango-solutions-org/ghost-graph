@@ -12,17 +12,25 @@ pub struct KeySpace {
     keys: Vec<String>,
 }
 
+/// The id of the next key in a key space that holds `held`. The last `u32` is
+/// never given out: a CSR's node count is its highest id plus one, which would
+/// wrap to 0.
+fn next_id(held: usize) -> Result<u32> {
+    match u32::try_from(held) {
+        Ok(id) if id < u32::MAX => Ok(id),
+        _ => Err(TopologyError::InvalidArgument(
+            "a key space holds at most 2^32 - 1 keys".into(),
+        )),
+    }
+}
+
 impl KeySpace {
     /// The id of `key`, assigning the next one if it is new.
     pub fn intern(&mut self, key: &str) -> Result<u32> {
         if let Some(&id) = self.ids.get(key) {
             return Ok(id);
         }
-        let id = u32::try_from(self.keys.len()).map_err(|_| {
-            TopologyError::InvalidArgument(
-                "a key space holds at most 2^32 keys; u64 ids are not built yet".into(),
-            )
-        })?;
+        let id = next_id(self.keys.len())?;
         self.ids.insert(key.to_owned(), id);
         self.keys.push(key.to_owned());
         Ok(id)
@@ -65,6 +73,16 @@ mod tests {
         assert_eq!(space.key(b), "acct-2");
         assert_eq!(space.id("acct-3"), None);
         assert_eq!(space.len(), 2);
+    }
+
+    #[test]
+    fn the_last_u32_is_never_an_id() {
+        let last = u32::MAX as usize - 1;
+        assert_eq!(next_id(last), Ok(u32::MAX - 1));
+        for held in [last + 1, last + 2] {
+            let err = next_id(held).unwrap_err().to_string();
+            assert_eq!(err, "a key space holds at most 2^32 - 1 keys");
+        }
     }
 
     #[test]

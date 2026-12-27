@@ -312,11 +312,8 @@ fn admit(class: &Class, limit: usize) -> Result<u32> {
     if members > limit as u64 {
         return Err(TopologyError::LimitExceeded { limit });
     }
-    // A key space's ids are u32, so a class has at most 2^32 members; one
-    // with exactly that many has no u32 node count.
-    u32::try_from(members).map_err(|_| {
-        TopologyError::InvalidArgument("an analytic runs over at most 2^32 - 1 members".into())
-    })
+    // A key space holds at most 2^32 - 1 keys, so the count fits.
+    Ok(members as u32)
 }
 
 /// The graph `class`'s members induce over `relationships`: node `i` is the
