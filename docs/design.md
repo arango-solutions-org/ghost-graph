@@ -115,7 +115,7 @@ advisory reports no vulnerability, so we accept it for now.
 
 ## Limits of the design
 
-- A key space holds at most 2³² keys.
+- A key space holds at most 2³² − 1 keys. More is refused.
 - A relationship holds at most 2³² − 1 edges, and so does the graph an analytic
   runs over. More is refused.
 - There are no edge weights, so shortest paths count hops.
