@@ -640,6 +640,17 @@ fn more_edges_than_a_csr_can_count_are_refused() {
 }
 
 #[test]
+fn a_refused_class_leaves_none_of_its_keys_behind() {
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    assert!(b.add_class(ACCOUNT, "account", ["a1", "a2", ""]).is_err());
+    assert!(b.add_class(CONTACT, "contact", ["c1", ""]).is_err());
+    b.add_class(ACCOUNT, "account", ["a3"]).unwrap();
+    let t = b.build().unwrap();
+    assert_eq!(t.key_space_size("account").unwrap(), 1);
+    assert!(t.key_space_size("contact").is_err());
+}
+
+#[test]
 fn a_subclass_in_another_key_space_is_refused() {
     let mut b = TopologyBuilder::new("h", "t").unwrap();
     b.add_class(ACCOUNT, "account", ["a1"]).unwrap();
