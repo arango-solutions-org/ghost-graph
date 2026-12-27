@@ -629,6 +629,17 @@ fn stacked_subclass_diamonds_build() {
 }
 
 #[test]
+fn more_edges_than_a_csr_can_count_are_refused() {
+    // The check alone: a graph that size needs tens of gigabytes to build.
+    let most = u64::from(u32::MAX);
+    assert_eq!(crate::builder::check_edge_count(most), Ok(()));
+    assert!(matches!(
+        crate::builder::check_edge_count(most + 1),
+        Err(TopologyError::InvalidArgument(_))
+    ));
+}
+
+#[test]
 fn a_subclass_in_another_key_space_is_refused() {
     let mut b = TopologyBuilder::new("h", "t").unwrap();
     b.add_class(ACCOUNT, "account", ["a1"]).unwrap();
