@@ -5,6 +5,10 @@ may change the API.
 
 ## Unreleased
 
+- Fixed a crash on a very deep subclass hierarchy, and a build that could take
+  exponentially long where classes have several superclasses.
+- A refused subclass cycle always names the same class, one on the cycle.
+
 ## 0.1.2 — 2026-12-26
 
 No change to behaviour or the API.
