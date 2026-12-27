@@ -81,7 +81,7 @@ or forking them.
 3. **A published wheel that does not match its source**: workflow permissions, actions
    pinned by commit, what the `pypi` environment gates, what is tested before upload.
 4. **Dependencies**: advisories against `Cargo.lock` (`cargo deny check advisories`, if
-   installed). `docs/design.md` records the advisory already accepted.
+   installed). `deny.toml` lists the advisory already accepted.
 5. **What is published.** This repository is public. Look for customer names,
    credentials and links to private documents in files, commits, issues and PRs.
 
@@ -135,14 +135,13 @@ Already guarded, so do not propose again:
 - `THIRD-PARTY-LICENSES.txt` matches `Cargo.lock`
   (`scripts/third_party_licenses.py --check`, in both workflows);
 - the tag, `Cargo.toml` and `pyproject.toml` agree on the version (`publish.yml`);
-- the sdist builds and passes the tests before upload (`publish.yml`).
-
-Candidates to check on the first run:
-
-- `_core.pyi` has the same methods, arguments and defaults as the built extension;
-- the minimum Rust version in the docs matches `rust-version` in `Cargo.toml`, and
-  something builds with that version (the workflows use `stable`);
-- new advisories against `Cargo.lock` are reported: neither workflow checks for them.
+- the sdist builds and passes the tests before upload (`publish.yml`);
+- `_core.pyi` has the same methods, arguments and defaults as the built extension
+  (`tests/test_stubs.py`; it does not compare types);
+- the crate builds with the `rust-version` in `Cargo.toml`, and the docs state that
+  version (`ci.yml`);
+- new advisories against `Cargo.lock` are reported (`advisories.yml`);
+- building and analytics work in a forked child (`tests/test_fork.py`).
 
 ## Repo context
 

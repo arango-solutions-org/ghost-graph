@@ -111,7 +111,8 @@ replaced without changing callers.
 
 `graph_builder` 0.4.2 depends on `fxhash`, which its author no longer maintains
 ([RUSTSEC-2025-0057](https://rustsec.org/advisories/RUSTSEC-2025-0057)). The
-advisory reports no vulnerability, so we accept it for now.
+advisory reports no vulnerability, so we accept it for now. A weekly check
+reports any new advisory.
 
 ## Limits of the design
 
