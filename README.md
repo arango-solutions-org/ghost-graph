@@ -158,7 +158,8 @@ Every relationship must run from the class's key space to itself. The same snaps
 and arguments always give the same results in the same order, PageRank scores
 included.
 
-Walks and analytics release the GIL, so they can run in parallel threads.
+Walks and analytics release the GIL, so they can run in parallel threads. A
+topology built before a `fork` can be used in the child.
 
 ## Learn more
 

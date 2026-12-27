@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-python = ["dep:pyo3"]
+python = ["dep:pyo3", "dep:rayon"]
 
 [dependencies]
 # Pinned exactly: the CSR core is a dependency, not a fork (docs/design.md).
@@ -26,3 +26,5 @@ graph = "=0.3.2"
 roaring = "0.11"
 thiserror = "2"
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"], optional = true }
+# What graph_builder and graph run on; the bindings choose the threads.
+rayon = { version = "1.12", optional = true }

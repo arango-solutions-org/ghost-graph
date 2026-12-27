@@ -10,6 +10,8 @@ may change the API.
 - `TopologyError` and `TopologyLimitExceeded` can be pickled, so a process pool
   can send one back. Tracebacks name them `ghost_graph.TopologyError`, not
   `_core.TopologyError`.
+- `build`, `page_rank` and `connected_components` no longer hang in a process
+  forked after its parent had used one of them.
 
 ## 0.1.3 — 2026-12-27
 

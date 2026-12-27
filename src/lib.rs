@@ -21,6 +21,8 @@ mod keyspace;
 mod topology;
 
 #[cfg(feature = "python")]
+mod pool;
+#[cfg(feature = "python")]
 mod python;
 
 pub use analytics::{PageRank, PageRankParams, Reached};

@@ -8,11 +8,12 @@
 use std::collections::HashMap;
 
 use pyo3::create_exception;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString};
 
 use crate::keyspace::KeySpace;
+use crate::pool::pool;
 use crate::{Direction, PageRankParams, Step, Topology, TopologyBuilder};
 
 // Named by the package that exports them: pickle imports an exception by its
@@ -28,6 +29,18 @@ fn raise(err: crate::TopologyError) -> PyErr {
         }
         _ => TopologyError::new_err(err.to_string()),
     }
+}
+
+/// Run `work` with the GIL released, its parallel steps on this process's own
+/// threads. Everything that builds a graph runs through here: Rayon's global
+/// pool hangs in a forked child.
+fn in_parallel<T: Send>(
+    py: Python<'_>,
+    work: impl FnOnce() -> crate::Result<T> + Send,
+) -> PyResult<T> {
+    py.detach(|| pool().map(|pool| pool.install(work)))
+        .map_err(|err| PyRuntimeError::new_err(format!("cannot start worker threads: {err}")))?
+        .map_err(raise)
 }
 
 /// Build a topology: `add_class` for every class first, then `add_subclass`,
@@ -113,7 +126,7 @@ impl PyTopologyBuilder {
             .inner
             .take()
             .ok_or_else(|| TopologyError::new_err("this builder has already been built"))?;
-        let topology = py.detach(move || builder.build()).map_err(raise)?;
+        let topology = in_parallel(py, move || builder.build())?;
         Ok(PyTopology { inner: topology })
     }
 }
@@ -382,7 +395,7 @@ impl PyTopology {
             tolerance,
         };
         let topology = &self.inner;
-        py.detach(|| {
+        in_parallel(py, || {
             let relationships: Vec<(&str, Direction)> = relationships
                 .iter()
                 .map(|(iri, direction)| (iri.as_str(), *direction))
@@ -395,7 +408,6 @@ impl PyTopology {
                 .collect();
             Ok((ranks, rank.iterations, rank.error))
         })
-        .map_err(raise)
     }
 
     /// Shortest paths by hop count from `source` to every member of
@@ -447,7 +459,7 @@ impl PyTopology {
         limit: usize,
     ) -> PyResult<Vec<Vec<String>>> {
         let topology = &self.inner;
-        py.detach(|| {
+        in_parallel(py, || {
             let relationships: Vec<&str> = relationships.iter().map(String::as_str).collect();
             topology
                 .connected_components(class_iri, &relationships, limit)
@@ -458,7 +470,6 @@ impl PyTopology {
                         .collect()
                 })
         })
-        .map_err(raise)
     }
 
     fn __repr__(&self) -> String {
