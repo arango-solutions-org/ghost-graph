@@ -12,7 +12,7 @@
 //! refused. So each batch of pairs is checked against the members it will be
 //! built with, whenever it arrives.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use graph_builder::prelude::*;
 use roaring::RoaringBitmap;
@@ -222,18 +222,10 @@ impl TopologyBuilder {
         if self.sealed {
             return Ok(());
         }
-        let mut parents: HashMap<&str, Vec<&str>> = HashMap::new();
-        for (sub, sup) in &self.subclass_of {
-            parents.entry(sub.as_str()).or_default().push(sup.as_str());
-        }
-        let mut additions: Vec<(String, RoaringBitmap)> = Vec::new();
-        for (iri, class) in &self.classes {
-            for ancestor in self.ancestors(iri, &parents)? {
-                additions.push((ancestor, class.members.clone()));
-            }
-        }
-        for (ancestor, members) in additions {
-            if let Some(class) = self.classes.get_mut(&ancestor) {
+        for link in self.closure_order()? {
+            let (sub, sup) = &self.subclass_of[link];
+            let members = self.classes[sub].members.clone();
+            if let Some(class) = self.classes.get_mut(sup) {
                 class.members |= members;
             }
         }
@@ -247,32 +239,55 @@ impl TopologyBuilder {
             .ok_or_else(|| TopologyError::UnknownClass(iri.to_owned()))
     }
 
-    /// Every class `iri` is a subclass of, directly or not.
-    fn ancestors(&self, iri: &str, parents: &HashMap<&str, Vec<&str>>) -> Result<Vec<String>> {
-        let mut found = Vec::new();
-        let mut on_path = HashSet::from([iri]);
-        self.walk_up(iri, parents, &mut on_path, &mut found)?;
-        found.sort_unstable();
-        found.dedup();
-        Ok(found)
-    }
-
-    fn walk_up<'a>(
-        &self,
-        iri: &'a str,
-        parents: &HashMap<&'a str, Vec<&'a str>>,
-        on_path: &mut HashSet<&'a str>,
-        found: &mut Vec<String>,
-    ) -> Result<()> {
-        for &parent in parents.get(iri).map(Vec::as_slice).unwrap_or_default() {
-            if !on_path.insert(parent) {
-                return Err(TopologyError::SubclassCycle(parent.to_owned()));
-            }
-            found.push(parent.to_owned());
-            self.walk_up(parent, parents, on_path, found)?;
-            on_path.remove(parent);
+    /// The subclass links, as indices into `subclass_of`, in an order where a
+    /// class's members are complete before they join its superclass's. Each
+    /// link is followed once, by a loop: a call per level or a visit per path
+    /// would let a deep or tangled hierarchy overflow the stack or never end.
+    fn closure_order(&self) -> Result<Vec<usize>> {
+        let mut links_up: HashMap<&str, Vec<usize>> = HashMap::new();
+        // Per class, its subclass links not yet in the order.
+        let mut waiting: HashMap<&str, usize> =
+            self.classes.keys().map(|iri| (iri.as_str(), 0)).collect();
+        for (link, (sub, sup)) in self.subclass_of.iter().enumerate() {
+            links_up.entry(sub).or_default().push(link);
+            *waiting.entry(sup).or_default() += 1;
         }
-        Ok(())
+        let mut complete: Vec<&str> = waiting
+            .iter()
+            .filter_map(|(&iri, &links)| (links == 0).then_some(iri))
+            .collect();
+        let mut order = Vec::with_capacity(self.subclass_of.len());
+        while let Some(iri) = complete.pop() {
+            for &link in links_up.get(iri).map(Vec::as_slice).unwrap_or_default() {
+                order.push(link);
+                let sup = self.subclass_of[link].1.as_str();
+                let links = waiting.entry(sup).or_default();
+                *links -= 1;
+                if *links == 0 {
+                    complete.push(sup);
+                }
+            }
+        }
+        if order.len() == self.subclass_of.len() {
+            return Ok(order);
+        }
+
+        // A class still waiting is on a cycle or above one, and has a subclass
+        // that is waiting too. Going down through those comes round to a class
+        // on the cycle. Taking the first by name repeats the same answer.
+        let mut below: BTreeMap<&str, &str> = BTreeMap::new();
+        for (sub, sup) in &self.subclass_of {
+            if waiting[sub.as_str()] > 0 {
+                let first = below.entry(sup).or_insert(sub);
+                *first = (*first).min(sub);
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut at = *below.keys().next().expect("a link is left over");
+        while seen.insert(at) {
+            at = below[at];
+        }
+        Err(TopologyError::SubclassCycle(at.to_owned()))
     }
 
     pub fn build(mut self) -> Result<Topology> {

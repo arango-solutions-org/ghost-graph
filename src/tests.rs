@@ -572,6 +572,63 @@ fn a_subclass_cycle_is_refused() {
 }
 
 #[test]
+fn a_cycle_is_named_by_a_class_on_it_the_same_every_time() {
+    // c0 is above the cycle c1 → c2 → c1 and c3 below it: neither is on it.
+    for _ in 0..20 {
+        let mut b = TopologyBuilder::new("h", "t").unwrap();
+        for iri in ["c0", "c1", "c2", "c3"] {
+            b.add_class(iri, "s", []).unwrap();
+        }
+        for (sub, sup) in [("c1", "c0"), ("c1", "c2"), ("c2", "c1"), ("c3", "c1")] {
+            b.add_subclass(sub, sup).unwrap();
+        }
+        assert_eq!(
+            b.build().unwrap_err(),
+            TopologyError::SubclassCycle("c1".into())
+        );
+    }
+}
+
+#[test]
+fn a_deep_subclass_chain_builds() {
+    // Deep enough that a call per level would overflow the stack.
+    let depth = 100_000;
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class("c0", "s", ["k"]).unwrap();
+    for i in 1..depth {
+        b.add_class(&format!("c{i}"), "s", []).unwrap();
+        b.add_subclass(&format!("c{}", i - 1), &format!("c{i}"))
+            .unwrap();
+    }
+    let t = b.build().unwrap();
+    assert_eq!(t.class_size(&format!("c{}", depth - 1)).unwrap(), 1);
+}
+
+#[test]
+fn stacked_subclass_diamonds_build() {
+    // Each diamond doubles the paths to the top: 2^64 here, so a visit per
+    // path would never end.
+    let diamonds = 64;
+    let mut b = TopologyBuilder::new("h", "t").unwrap();
+    b.add_class("top0", "s", ["k0"]).unwrap();
+    for i in 1..=diamonds {
+        let (below, above) = (format!("top{}", i - 1), format!("top{i}"));
+        b.add_class(&above, "s", [format!("k{i}").as_str()])
+            .unwrap();
+        for side in ["left", "right"] {
+            let side = format!("{side}{i}");
+            b.add_class(&side, "s", []).unwrap();
+            b.add_subclass(&below, &side).unwrap();
+            b.add_subclass(&side, &above).unwrap();
+        }
+    }
+    let t = b.build().unwrap();
+    assert_eq!(t.class_size("top0").unwrap(), 1);
+    assert_eq!(t.class_size("left1").unwrap(), 1);
+    assert_eq!(t.class_size("top64").unwrap(), 65);
+}
+
+#[test]
 fn a_subclass_in_another_key_space_is_refused() {
     let mut b = TopologyBuilder::new("h", "t").unwrap();
     b.add_class(ACCOUNT, "account", ["a1"]).unwrap();
