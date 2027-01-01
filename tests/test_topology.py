@@ -489,6 +489,21 @@ def test_shortest_paths_count_hops_and_name_a_predecessor(crm):
         t.shortest_paths(ACCOUNT, [PARENT], "a0", 10)  # limit is keyword-only
 
 
+def test_a_shortest_path_is_its_keys_or_none(crm):
+    t = _accounts(6, [(0, 2), (0, 1), (2, 3), (1, 3), (3, 4), (4, 0)])
+    assert t.shortest_path(ACCOUNT, [PARENT], "a0", "a4") == ["a0", "a1", "a3", "a4"]
+    assert t.shortest_path(ACCOUNT, [(PARENT, "in")], "a4", "a0") == ["a4", "a3", "a1", "a0"]
+    assert t.shortest_path(ACCOUNT, [PARENT], "a0", "a0") == ["a0"]
+    assert t.shortest_path(ACCOUNT, [PARENT], "a0", "a5") is None
+    assert t.shortest_path(ACCOUNT, [PARENT], "a0", "nope") is None
+    with pytest.raises(TopologyLimitExceeded, match="max_visits"):
+        t.shortest_path(ACCOUNT, [PARENT], "a0", "a4", max_visits=1)
+    with pytest.raises(TopologyError, match="key space"):
+        crm.shortest_path(CONTACT, [CONTACTS], "c1", "c2")
+    with pytest.raises(TypeError):
+        t.shortest_path(ACCOUNT, [PARENT], "a0", "a4", 10)  # max_visits is keyword-only
+
+
 def test_analytics_refuse_over_the_limit(crm):
     with pytest.raises(TopologyLimitExceeded, match="refused, not truncated"):
         crm.page_rank(ACCOUNT, [PARENT], limit=2)

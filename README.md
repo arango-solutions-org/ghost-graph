@@ -142,6 +142,9 @@ with no edges are included.
 >>> t.shortest_paths(ACCOUNT, [PARENT], "a1", limit=1000)
 [('a1', 0, None), ('a2', 1, 'a1'), ('a3', 2, 'a2')]
 
+>>> t.shortest_path(ACCOUNT, [PARENT], "a1", "a3")
+['a1', 'a2', 'a3']
+
 ```
 
 - **PageRank** follows each relationship from its domain to its range; give
@@ -151,6 +154,10 @@ with no edges are included.
 - **Connected components** ignore edge direction.
 - **Shortest paths** count hops from one source, and take directions as PageRank
   does. Each row is a key, its distance, and the key before it on a shortest path.
+- **Shortest path** is the one between two members, or `None`. It searches from both
+  ends at once, so use it rather than `shortest_paths` when you know the target.
+  Where several paths are equally short, both give the same one. It takes
+  `max_visits`, the neighbours it may read, rather than a `limit`.
 - **Limits.** PageRank and components refuse a class with more members than
   `limit`. Shortest paths refuse once more than `limit` members are reached.
 

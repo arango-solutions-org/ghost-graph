@@ -1,13 +1,13 @@
-//! Topology analytics: PageRank, weakly connected components and
-//! single-source shortest paths over the edges of one or more relationships
-//! held in a [`Topology`].
+//! Topology analytics: PageRank, weakly connected components and shortest
+//! paths, from one member to every other or to one, over the edges of one or
+//! more relationships held in a [`Topology`].
 //!
 //! Connected components come from the `graph` crate, pinned exactly beside
 //! `graph_builder`. PageRank is ghost-graph's own, because its callers need
 //! scores that repeat bit for bit and that sum to 1 when a node has no
 //! out-edge. This module chooses the graph both run over and turns their ids
-//! back into keys. Shortest paths are a
-//! breadth-first search of ghost-graph's own over the same graph, read from
+//! back into keys. Shortest paths are
+//! breadth-first searches of ghost-graph's own over the same graph, read from
 //! the relationships directly rather than built.
 //!
 //! **The graph.** An analytic names a class and the relationships to run over.
@@ -28,13 +28,15 @@
 //! **Admission.** PageRank and components return one row per member of their
 //! class, so a class with more members than `limit` is refused before anything
 //! is built, never truncated. Shortest paths return a row per member reached,
-//! and more than `limit` of those is refused.
+//! and more than `limit` of those is refused. The path to one member is at most
+//! one row, so what is bounded is the search for it, by `max_visits`.
 //!
 //! **Determinism.** Keys come back in the class's id order (the order its key
 //! space first saw them), and components in the order of their first member,
 //! so the same snapshot gives the same keys in the same order. Component
 //! membership is exact. A shortest path's predecessor is the lowest-id one
-//! among equals. PageRank runs on one thread and adds in a fixed order,
+//! among equals, and the path to one member is the one those predecessors
+//! make. PageRank runs on one thread and adds in a fixed order,
 //! so the same snapshot and parameters give bit-for-bit the same scores, and a
 //! caller that sorts by score gets the same order every run.
 
@@ -43,11 +45,11 @@ use graph::prelude::{
     Graph, GraphBuilder, WccConfig,
 };
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::builder::check_edge_count;
 use crate::error::{Result, TopologyError};
-use crate::topology::{Class, Direction, Relationship, Topology};
+use crate::topology::{Class, Direction, Relationship, Topology, Visits};
 
 /// PageRank's parameters. 0.85 is the usual damping factor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -116,6 +118,67 @@ pub struct Reached<'a> {
     pub distance: u32,
     /// `None` for the source itself.
     pub parent: Option<&'a str>,
+}
+
+/// One end of a two-ended search: the members found from it, each with the
+/// member that found it, and level by level in id order.
+struct Side<'a> {
+    relationships: Vec<(&'a Relationship, Direction)>,
+    found: HashMap<u32, Option<u32>>,
+    levels: Vec<Vec<u32>>,
+}
+
+impl<'a> Side<'a> {
+    fn new(from: u32, relationships: Vec<(&'a Relationship, Direction)>) -> Self {
+        Self {
+            relationships,
+            found: HashMap::from([(from, None)]),
+            levels: vec![vec![from]],
+        }
+    }
+
+    /// The last level: the members whose neighbours are read next.
+    fn last(&self) -> &[u32] {
+        self.levels.last().map_or(&[], Vec::as_slice)
+    }
+
+    fn neighbors(&self, node: u32) -> impl Iterator<Item = u32> + '_ {
+        self.relationships
+            .iter()
+            .flat_map(move |&(relationship, direction)| relationship.neighbors(node, direction))
+            .copied()
+    }
+
+    /// The neighbours the members of `level` have, without reading them.
+    fn cost(&self, level: &[u32]) -> usize {
+        let degree = |&node: &u32| -> usize {
+            self.relationships
+                .iter()
+                .map(|&(relationship, direction)| relationship.neighbors(node, direction).len())
+                .sum()
+        };
+        level.iter().map(degree).sum()
+    }
+
+    /// Find the next level. The last one is read in id order, so each member
+    /// is found by its lowest-id neighbour there.
+    fn advance(&mut self, class: &Class) {
+        let mut next = Vec::new();
+        for &node in self.last() {
+            for neighbor in self.neighbors(node) {
+                if class.members.contains(neighbor) && !self.found.contains_key(&neighbor) {
+                    next.push((neighbor, node));
+                }
+            }
+        }
+        // A member found more than once this level keeps the first, lowest id.
+        next.sort_unstable();
+        next.dedup_by_key(|&mut (neighbor, _)| neighbor);
+        self.found
+            .extend(next.iter().map(|&(neighbor, node)| (neighbor, Some(node))));
+        self.levels
+            .push(next.into_iter().map(|(neighbor, _)| neighbor).collect());
+    }
 }
 
 impl Topology {
@@ -272,6 +335,112 @@ impl Topology {
                 parent: parent.map(|p| space.key(p)),
             })
             .collect())
+    }
+
+    /// One shortest path by hop count from `source` to `target` over the edges
+    /// of `relationships` between `class_iri`'s members, followed and counted
+    /// as [`Topology::shortest_paths`] does: the keys along it, both ends
+    /// included, so its distance is one less than its length. `None` when
+    /// there is no path, or either end is not a member of the class. Among
+    /// equal paths it is the one `shortest_paths` gives: each key's
+    /// predecessor is the lowest-id one.
+    ///
+    /// The search runs from both ends, one level at a time from whichever has
+    /// fewer neighbours to read, and stops when they meet. So a path between
+    /// two members costs what the easier end costs, where `shortest_paths`
+    /// reads everything `source` reaches.
+    ///
+    /// Every neighbour read is a visit, counted from both ends, and settling
+    /// which of several equal paths to return reads those on the target's side
+    /// at most once more. A search that would make more than `max_visits` is
+    /// refused with [`TopologyError::VisitsExceeded`] before it reads them.
+    /// `None` sets no budget. The budget never changes an answer.
+    pub fn shortest_path(
+        &self,
+        class_iri: &str,
+        relationships: &[(&str, Direction)],
+        source: &str,
+        target: &str,
+        max_visits: Option<usize>,
+    ) -> Result<Option<Vec<&str>>> {
+        let class = self.class(class_iri)?;
+        let relationships = self.analysed(class, relationships)?;
+        let space = self.space(&class.key_space);
+        let member = |key: &str| space.id(key).filter(|&id| class.members.contains(id));
+        let (Some(source), Some(target)) = (member(source), member(target)) else {
+            return Ok(None);
+        };
+        if source == target {
+            return Ok(Some(vec![space.key(source)]));
+        }
+        let backwards = relationships
+            .iter()
+            .map(|&(relationship, direction)| (relationship, direction.reversed()))
+            .collect();
+        let mut ahead = Side::new(source, relationships);
+        let mut behind = Side::new(target, backwards);
+        let mut visits = Visits::new(max_visits);
+
+        // No member is found from both ends until the two searches are as deep
+        // together as the shortest path is long. Then every member found from
+        // both is that far along a shortest path, and there is no other member
+        // as far along one, because a level is always read whole.
+        let met: HashSet<u32> = loop {
+            let (ahead_cost, behind_cost) = (ahead.cost(ahead.last()), behind.cost(behind.last()));
+            let (side, other, cost) = if ahead_cost <= behind_cost {
+                (&mut ahead, &behind, ahead_cost)
+            } else {
+                (&mut behind, &ahead, behind_cost)
+            };
+            visits.make(cost)?;
+            side.advance(class);
+            if side.last().is_empty() {
+                return Ok(None);
+            }
+            let met: HashSet<u32> = side
+                .last()
+                .iter()
+                .copied()
+                .filter(|id| other.found.contains_key(id))
+                .collect();
+            if !met.is_empty() {
+                break met;
+            }
+        };
+
+        // From the source to where they met, `ahead` knows each member's
+        // lowest-id predecessor. From there on, work towards the target: a
+        // member's is the lowest of those on a shortest path one level back.
+        let mut before: HashMap<u32, u32> = HashMap::new();
+        let mut on_path = met;
+        for level in behind.levels.iter().rev().skip(1) {
+            visits.make(behind.cost(level))?;
+            let mut next = HashSet::new();
+            for &node in level {
+                let lowest = behind
+                    .neighbors(node)
+                    .filter(|id| on_path.contains(id))
+                    .min();
+                if let Some(predecessor) = lowest {
+                    before.insert(node, predecessor);
+                    next.insert(node);
+                }
+            }
+            on_path = next;
+        }
+
+        let mut path = vec![space.key(target)];
+        let mut at = target;
+        while let Some(predecessor) = before
+            .get(&at)
+            .copied()
+            .or_else(|| ahead.found.get(&at).copied().flatten())
+        {
+            path.push(space.key(predecessor));
+            at = predecessor;
+        }
+        path.reverse();
+        Ok(Some(path))
     }
 
     /// The relationships an analytic over `class` runs on, each known and

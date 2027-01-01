@@ -444,6 +444,37 @@ impl PyTopology {
         .map_err(raise)
     }
 
+    /// One shortest path by hop count from `source` to `target`, over the
+    /// members and edges `shortest_paths` runs over: the keys along it, both
+    /// ends included, or `None` when there is no path or either end is not a
+    /// member. Among equal paths it is the one `shortest_paths` gives. It
+    /// searches from both ends at once, so it usually reads far less than
+    /// `shortest_paths`. A search that would read more than `max_visits`
+    /// neighbours raises `TopologyLimitExceeded` (`None`: no budget).
+    #[pyo3(signature = (class_iri, relationships, source, target, *, max_visits = None))]
+    fn shortest_path(
+        &self,
+        py: Python<'_>,
+        class_iri: &str,
+        relationships: Vec<PyAnalysed>,
+        source: &str,
+        target: &str,
+        max_visits: Option<usize>,
+    ) -> PyResult<Option<Vec<String>>> {
+        let relationships = directed(relationships).map_err(raise)?;
+        let topology = &self.inner;
+        py.detach(|| {
+            let relationships: Vec<(&str, Direction)> = relationships
+                .iter()
+                .map(|(iri, direction)| (iri.as_str(), *direction))
+                .collect();
+            let path =
+                topology.shortest_path(class_iri, &relationships, source, target, max_visits)?;
+            Ok(path.map(|keys| keys.into_iter().map(str::to_owned).collect()))
+        })
+        .map_err(raise)
+    }
+
     /// The weakly connected components of `class_iri`'s members over the
     /// edges of `relationships` (IRIs; direction does not matter) between
     /// them. Returns each component as its keys in id order, components in

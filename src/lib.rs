@@ -12,7 +12,8 @@
 //! ([`Topology::connected_components`]) are the same project's `graph` crate,
 //! pinned the same way; PageRank ([`Topology::page_rank`]) is ghost-graph's
 //! own, so its scores repeat exactly and match the usual PageRank, and so are
-//! shortest paths by hop count ([`Topology::shortest_paths`]).
+//! shortest paths by hop count, to every member ([`Topology::shortest_paths`])
+//! or to one ([`Topology::shortest_path`]).
 
 mod analytics;
 mod builder;

@@ -83,8 +83,8 @@ cheaper in Python for large results.
 one, and a caller that counts or joins it would be silently wrong.
 
 - `limit` bounds what a walk returns and holds, including its starts.
-- `max_visits` bounds what it reads: the neighbours `expand` reads, or the nodes
-  `reachable` searches. A narrow filter can make a walk read a great deal and
+- `max_visits` bounds what it reads: the neighbours `expand` and `shortest_path`
+  read, or the nodes `reachable` searches. A narrow filter can make a walk read a great deal and
   return almost nothing, and only `max_visits` stops that.
 
 Neither ever changes an answer. A walk returns exactly what it would without the
@@ -100,6 +100,14 @@ Results are repeatable. The same snapshot and arguments give the same keys in th
 same order, and PageRank gives the same scores bit for bit. That is why PageRank
 runs on one thread and adds in a fixed order. A node with no outgoing edge shares
 its score with every node, so scores sum to 1, as in networkx.
+
+Shortest paths come in two forms. `shortest_paths` goes from one member to every
+member it reaches. `shortest_path` goes to one, and searches from both ends, each
+time reading the next level of whichever end has fewer neighbours to read. From an
+ancestor of millions down to one descendant, the first reads all of them and the
+second little more than the descendant's own ancestors. Where several paths are
+equally short, both return the same one: each key's predecessor is the lowest-id
+one.
 
 ## Dependencies
 
