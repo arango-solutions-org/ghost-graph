@@ -5,6 +5,8 @@ may change the API.
 
 ## Unreleased
 
+## 0.1.5 — 2027-01-01
+
 - Added `shortest_path`, the shortest path between two members. It searches from
   both ends at once, so it usually reads far less than `shortest_paths`, and
   returns the same path. `max_visits` bounds what it reads.
