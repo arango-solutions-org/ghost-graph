@@ -81,6 +81,15 @@ class Topology:
         *,
         limit: int,
     ) -> list[tuple[str, int, str | None]]: ...
+    def shortest_path(
+        self,
+        class_iri: str,
+        relationships: Sequence[str | tuple[str, str]],
+        source: str,
+        target: str,
+        *,
+        max_visits: int | None = None,
+    ) -> list[str] | None: ...
     def connected_components(
         self, class_iri: str, relationships: Sequence[str], *, limit: int
     ) -> list[list[str]]: ...

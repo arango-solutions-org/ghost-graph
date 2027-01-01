@@ -65,6 +65,13 @@ impl Direction {
             ))),
         }
     }
+
+    pub(crate) fn reversed(self) -> Self {
+        match self {
+            Self::Out => Self::In,
+            Self::In => Self::Out,
+        }
+    }
 }
 
 /// One hop of [`Topology::expand`]. `target_class` narrows where the hop may
@@ -81,19 +88,19 @@ pub struct Step {
 
 /// A walk's work, counted against its `max_visits` budget when it has one.
 /// Over the budget the walk is refused, never cut short with what it has.
-struct Visits {
+pub(crate) struct Visits {
     made: usize,
     max: Option<usize>,
 }
 
 impl Visits {
-    fn new(max: Option<usize>) -> Self {
+    pub(crate) fn new(max: Option<usize>) -> Self {
         Self { made: 0, max }
     }
 
     /// Count `count` more visits, refusing the walk if that passes the budget.
     /// Called before the work is done, so a refused walk does not do it.
-    fn make(&mut self, count: usize) -> Result<()> {
+    pub(crate) fn make(&mut self, count: usize) -> Result<()> {
         self.made = self.made.saturating_add(count);
         match self.max {
             Some(max_visits) if self.made > max_visits => {

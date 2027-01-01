@@ -1747,3 +1747,141 @@ fn shortest_paths_over_two_relationships_use_both() {
         ]
     );
 }
+
+/// The path to `target` that following `shortest_paths`' parents back gives.
+fn path_by_parents<'a>(reached: &[Reached<'a>], target: &str) -> Option<Vec<&'a str>> {
+    let row = |key: &str| reached.iter().find(|r| r.key == key);
+    let mut at = row(target)?;
+    let mut path = vec![at.key];
+    while let Some(parent) = at.parent {
+        path.push(parent);
+        at = row(parent).unwrap();
+    }
+    path.reverse();
+    Some(path)
+}
+
+#[test]
+fn a_shortest_path_is_the_one_shortest_paths_gives() {
+    // Every pair of many small graphs, from sparse (no path) to dense (many
+    // equal paths), over two relationships followed the same and opposite ways.
+    const MERGED: &str = "urn:c#mergedInto";
+    let n = 24;
+    let keys = numbered(n);
+    let (mut joined, mut apart) = (0, 0);
+    for seed in 1..=40u64 {
+        let count = 10 + (seed as usize * 7) % 70;
+        let mut b = TopologyBuilder::new("h", "t").unwrap();
+        b.add_class(ACCOUNT, "account", keys.iter().map(String::as_str))
+            .unwrap();
+        // Every third member is also a premium account, which a path over the
+        // premium accounts must stay within.
+        b.add_class(
+            PREMIUM,
+            "account",
+            keys.iter().step_by(3).map(String::as_str),
+        )
+        .unwrap();
+        b.add_subclass(PREMIUM, ACCOUNT).unwrap();
+        for (iri, seed) in [(PARENT, seed), (MERGED, seed + 1000)] {
+            let edges = scattered_edges(n, count, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            b.add_relationship(
+                iri,
+                ACCOUNT,
+                ACCOUNT,
+                edges
+                    .iter()
+                    .map(|&(s, o)| (keys[s].as_str(), keys[o].as_str())),
+            )
+            .unwrap();
+        }
+        let t = b.build().unwrap();
+        for over in [
+            vec![(PARENT, Direction::Out)],
+            vec![(PARENT, Direction::In)],
+            vec![(PARENT, Direction::Out), (MERGED, Direction::Out)],
+            vec![(PARENT, Direction::Out), (MERGED, Direction::In)],
+        ] {
+            for class in [ACCOUNT, PREMIUM] {
+                for source in &keys {
+                    let reached = t.shortest_paths(class, &over, source, n).unwrap();
+                    for target in &keys {
+                        let got = t.shortest_path(class, &over, source, target, None).unwrap();
+                        let want = path_by_parents(&reached, target);
+                        assert_eq!(got, want, "{source} to {target}, {class}, seed {seed}");
+                        match got {
+                            Some(path) if path.len() > 3 => joined += 1,
+                            Some(_) => {}
+                            None => apart += 1,
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(joined > 1000 && apart > 1000);
+}
+
+#[test]
+fn a_shortest_path_has_an_answer_for_every_kind_of_end() {
+    let t = crm();
+    let out = [(PARENT, Direction::Out)];
+    let path = |class, source, target| t.shortest_path(class, &out, source, target, None);
+    // a1 -> a2 -> a3 -> a1 over all accounts.
+    assert_eq!(
+        path(ACCOUNT, "a1", "a3").unwrap(),
+        Some(vec!["a1", "a2", "a3"])
+    );
+    // No hops: the member is the whole path, on a cycle or not.
+    assert_eq!(path(ACCOUNT, "a1", "a1").unwrap(), Some(vec!["a1"]));
+    // An end outside the class, or unknown, has no path.
+    assert_eq!(path(PREMIUM, "a3", "a1").unwrap(), None);
+    assert_eq!(path(PREMIUM, "a1", "a3").unwrap(), None);
+    assert_eq!(path(ACCOUNT, "zz", "a1").unwrap(), None);
+    assert_eq!(path(ACCOUNT, "zz", "zz").unwrap(), None);
+    // Refused as for every analytic.
+    assert!(matches!(
+        t.shortest_path(CONTACT, &[(CONTACTS, Direction::Out)], "c1", "c2", None),
+        Err(TopologyError::NotWithinKeySpace { .. })
+    ));
+    assert!(matches!(
+        t.shortest_path(ACCOUNT, &[], "a1", "a2", None),
+        Err(TopologyError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        t.shortest_path(ACCOUNT, &[("urn:c#none", Direction::Out)], "a1", "a2", None),
+        Err(TopologyError::UnknownRelationship(_))
+    ));
+}
+
+#[test]
+fn a_shortest_path_reads_from_the_easier_end_and_keeps_its_budget() {
+    // A tree: member i's parent is (i - 1) / 10, so a0 has 100,000 members
+    // below it and every member has one parent.
+    let n = 100_000;
+    let edges: Vec<(usize, usize)> = (1..n).map(|i| (i, (i - 1) / 10)).collect();
+    let t = accounts(&numbered(n), &edges);
+    let (top, leaf) = ("a0", format!("a{}", n - 1));
+    for (direction, source, target) in [
+        (Direction::In, top, leaf.as_str()),
+        (Direction::Out, leaf.as_str(), top),
+    ] {
+        let path =
+            |budget| t.shortest_path(ACCOUNT, &[(PARENT, direction)], source, target, budget);
+        let found = path(None).unwrap().unwrap();
+        assert_eq!((found[0], found[found.len() - 1]), (source, target));
+        assert_eq!(found.len(), 6);
+        // Five hops up, each read at most twice.
+        assert_eq!(path(Some(10)).unwrap(), Some(found));
+        assert!(matches!(
+            path(Some(4)),
+            Err(TopologyError::VisitsExceeded { max_visits: 4 })
+        ));
+    }
+    // No path, and little read to know it: nothing is above a0.
+    assert_eq!(
+        t.shortest_path(ACCOUNT, &[(PARENT, Direction::Out)], top, &leaf, Some(0))
+            .unwrap(),
+        None
+    );
+}

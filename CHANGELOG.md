@@ -5,6 +5,10 @@ may change the API.
 
 ## Unreleased
 
+- Added `shortest_path`, the shortest path between two members. It searches from
+  both ends at once, so it usually reads far less than `shortest_paths`, and
+  returns the same path. `max_visits` bounds what it reads.
+
 ## 0.1.4 — 2026-12-28
 
 - A key space holds at most 2³² − 1 keys, one fewer than before. An edge to the

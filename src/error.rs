@@ -56,8 +56,8 @@ pub enum TopologyError {
     },
     #[error("the walk would return more than {limit} rows — refused, not truncated")]
     LimitExceeded { limit: usize },
-    /// The walk's work budget: neighbours read (`expand`) or nodes searched
-    /// (`reachable`). A sibling of `LimitExceeded`, which bounds what a walk
+    /// The walk's work budget: neighbours read (`expand`, `shortest_path`) or
+    /// nodes searched (`reachable`). A sibling of `LimitExceeded`, which bounds what a walk
     /// returns rather than what it reads.
     #[error(
         "the walk would make more than {max_visits} visits (max_visits) — refused, not truncated"
